@@ -16,7 +16,6 @@ const auth = useAuthStore()
         <RouterLink to="/shelf" active-class="active">书架</RouterLink>
       </nav>
       <div class="header-right">
-        <span class="muted" style="font-size:12px" v-if="!auth.enabled">未启用鉴权</span>
         <button class="btn ghost sm" v-if="auth.token" @click="auth.logout()">退出</button>
       </div>
     </div>
