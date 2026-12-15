@@ -1,9 +1,12 @@
 // 轻量持久化：JSON 文件 + 按文件路径串行锁 + 原子 rename 写。
 // 零依赖，贴合单实例自用。所有业务写接口必须走 update()，禁止在锁外读改写。
+// 多账号：按用户目录隔离（data/users/<userId>/），用 AsyncLocalStorage 绑定当前请求的 userId；
+// 未绑定（内部调用/测试）默认 'default'（原 admin 账号）。
 import fs from 'node:fs/promises'
 import fsSync from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { fileURLToPath } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -11,8 +14,28 @@ const ROOT = path.resolve(__dirname, '..')
 const DATA_DIR = process.env.DATA_DIR
   ? path.resolve(process.env.DATA_DIR)
   : path.join(ROOT, 'data')
-const USER_ID = 'default'
-const USER_DIR = path.join(DATA_DIR, 'users', USER_ID)
+const DEFAULT_USER = 'default'
+const userCtx = new AsyncLocalStorage()
+
+// 当前请求的用户 id（校验：仅允许字母数字下划线横线，防目录穿越）
+function currentUserId() {
+  const id = userCtx.getStore()
+  if (typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id)) return id
+  return DEFAULT_USER
+}
+function userDirOf(userId) {
+  return path.join(DATA_DIR, 'users', userId)
+}
+export function currentUserDir() {
+  return userDirOf(currentUserId())
+}
+export function currentUserIdName() {
+  return currentUserId()
+}
+// 在绑定的用户上下文里执行 fn（所有 store 读写都落到该用户目录）
+export function withUser(userId, fn) {
+  return userCtx.run(userId || DEFAULT_USER, fn)
+}
 
 const DEFAULTS = {
   'bookshelf.json': () => ({ version: 1, updatedAt: 0, items: [] }),
@@ -45,12 +68,18 @@ async function withLock(file, fn) {
   }
 }
 
-async function ensureDirs() {
-  await fs.mkdir(USER_DIR, { recursive: true })
+// 全局数据（插件状态/配置/探活/更新）：始终在 default 目录，不随登录用户分裂
+const GLOBAL_FILES = new Set(['plugin-states.json', 'plugin-configs.enc.json', 'plugin-probe-status.json', 'plugin-updates.json'])
+function dirOf(name) {
+  return GLOBAL_FILES.has(name) ? userDirOf(DEFAULT_USER) : currentUserDir()
+}
+
+async function ensureDirs(dir) {
+  await fs.mkdir(dir || currentUserDir(), { recursive: true })
 }
 
 function fileOf(name) {
-  return path.join(USER_DIR, name)
+  return path.join(dirOf(name), name)
 }
 
 // 原子写：临时文件 -> fsync -> rename -> 目录 fsync(Windows 忽略)
@@ -75,16 +104,17 @@ async function atomicWrite(file, obj) {
 // 启动时清理本进程命名模式的残留 tmp
 async function cleanupTmp() {
   try {
-    const names = await fs.readdir(USER_DIR)
+    const names = await fs.readdir(currentUserDir())
     await Promise.all(names
       .filter(n => /^\..+\.\d+\.[0-9a-f-]+\.tmp$/.test(n))
-      .map(n => fs.unlink(path.join(USER_DIR, n)).catch(() => {})))
+      .map(n => fs.unlink(path.join(currentUserDir(), n)).catch(() => {})))
   } catch {}
 }
 
 async function readRaw(name) {
-  await ensureDirs()
-  const file = fileOf(name)
+  await ensureDirs(dirOf(name))
+  const dir = dirOf(name)
+  const file = path.join(dir, name)
   let text
   try { text = await fs.readFile(file, 'utf8') }
   catch (e) {
@@ -145,7 +175,7 @@ export async function backup(name) {
 export async function init() {
   await ensureDirs()
   await cleanupTmp()
-  return { dataDir: DATA_DIR, userDir: USER_DIR }
+  return { dataDir: DATA_DIR, userDir: currentUserDir() }
 }
 
-export const paths = { DATA_DIR, USER_DIR }
+export const paths = { DATA_DIR, get USER_DIR() { return currentUserDir() } }

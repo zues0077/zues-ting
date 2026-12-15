@@ -9,9 +9,11 @@ function authHeader() {
     const auth = useAuthStore()
     return auth.authorization
   } catch {
-    // store 尚未初始化（启动探测阶段），直接从 sessionStorage 读
-    const token = sessionStorage.getItem('zt_auth_token')
-    return token ? 'Basic ' + token : ''
+    // store 尚未初始化（启动探测阶段），直接从存储读
+    const token = localStorage.getItem('zt_token') || sessionStorage.getItem('zt_token')
+    if (token) return 'Bearer ' + token
+    const legacy = sessionStorage.getItem('zt_auth_token')
+    return legacy ? 'Basic ' + legacy : ''
   }
 }
 
@@ -98,4 +100,12 @@ export const adminApi = {
   },
   checkUpdates: () => get('/api/plugins/updates/check'),
   applyUpdates: (ids) => post('/api/plugins/updates/apply', { ids }),
+}
+
+// 用户管理接口（admin）
+export const usersApi = {
+  list: () => get('/api/users'),
+  create: (data) => post('/api/users', data),
+  update: (id, patch) => patch('/api/users/' + encodeURIComponent(id), patch),
+  remove: (id) => del('/api/users/' + encodeURIComponent(id)),
 }

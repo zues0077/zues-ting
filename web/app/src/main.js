@@ -24,8 +24,15 @@ onUnauthorized(() => {
 
 // 登录态下拉服务端播放设置（autoNext / defaultRate）；登录成功后也拉一次
 if (auth.token) player.applyServerSettings()
+if (auth.token && auth.tokenType === 'bearer') auth.me().catch(() => {})
 
 auth.probe().finally(() => {
   app.use(router)
   app.mount('#app')
+  // 有 token 的会话再校验一次，失效则回登录页
+  if (auth.token) {
+    auth.me().then(ok => {
+      if (!ok && auth.enabled) router.replace({ name: auth.isAdmin ? 'discover' : 'discover' })
+    }).catch(() => {})
+  }
 })
