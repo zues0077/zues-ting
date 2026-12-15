@@ -43,15 +43,33 @@ function rotateDevice(host) {
   }
   return rotateChain
 }
+
+// 上游节流：番茄对并发请求敏感（推荐页并发搜 3~15 词时新设备刚注册就被限，实测 16:43 再次风控）。
+// 所有上游请求串行排队 + 最小间隔，防止并发打爆设备身份；换设备后 60s 内不再连环换（防不停造新设备）。
+const MIN_GAP_MS = Number(process.env.FQ_MIN_GAP_MS) || 350
+const ROTATE_COOLDOWN_MS = 60000
+let lastRotateAt = 0
+let queueTail = Promise.resolve()
+let lastUpstreamAt = 0
+function enqueue(fn) {
+  const run = queueTail.then(async () => {
+    const wait = lastUpstreamAt + MIN_GAP_MS - Date.now()
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait))
+    try { return await fn() } finally { lastUpstreamAt = Date.now() }
+  })
+  queueTail = run.catch(() => {})
+  return run
+}
 async function withClient(host, fn) {
-  let c = getClient(host)
   try {
-    return await fn(c)
+    return await enqueue(() => fn(getClient(host)))
   } catch (e) {
     if (!isDeviceBlockedError(e)) throw e
+    if (Date.now() - lastRotateAt < ROTATE_COOLDOWN_MS) throw e // 刚换过还失败：不再连环轮换
     console.warn('[fanqie] 设备疑似被风控（空响应/非JSON），换新设备身份重试:', String(e?.message || '').slice(0, 120))
-    c = await rotateDevice(host)
-    return fn(c)
+    await rotateDevice(host)
+    lastRotateAt = Date.now()
+    return enqueue(() => fn(getClient(host)))
   }
 }
 
