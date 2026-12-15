@@ -29,6 +29,38 @@ async function readBody(req) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
+// 章节标题回写：bookshelf item.chapters 只存 id -> title 映射（兼容数组/映射两种旧形态）
+// 体积控制：最多 2000 条、单条标题截断 200 字、丢弃空标题
+const CHAPTERS_MAX = 2000
+const CHAPTER_TITLE_MAX = 200
+function normChapters(raw) {
+  const out = {}
+  let n = 0
+  const add = (id, title) => {
+    if (n >= CHAPTERS_MAX) return
+    const k = typeof id === 'string' ? id.trim() : (id == null ? '' : String(id).trim())
+    let t = ''
+    if (typeof title === 'string') t = title.trim()
+    else if (title && typeof title === 'object' && typeof title.title === 'string') t = title.title.trim()
+    if (!k || !t || out[k]) return
+    out[k] = t.length > CHAPTER_TITLE_MAX ? t.slice(0, CHAPTER_TITLE_MAX) : t
+    n++
+  }
+  if (Array.isArray(raw)) {
+    for (const c of raw) if (c && typeof c === 'object') add(c.id, c.title)
+  } else if (raw && typeof raw === 'object') {
+    for (const [k, v] of Object.entries(raw)) add(k, v)
+  }
+  return out
+}
+
+// 对外书架响应不带 chapters（体积大且客户端用不到，避免列表与 localStorage 缓存膨胀）
+function withoutChapters(item) {
+  if (!item) return item
+  const { chapters, ...rest } = item
+  return rest
+}
+
 // 书架条目规范化：只保留白名单字段
 function normBook(b) {
   if (!b || typeof b !== 'object' || !b.id) return null
@@ -66,7 +98,7 @@ export async function bookshelf(method, q, req, res) {
     items.sort((a, b) => (b.lastPlayedAt || b.addedAt) - (a.lastPlayedAt || a.addedAt))
     const offset = Math.max(0, Number(q.get('offset') || 0))
     const limit = Math.min(500, Math.max(1, Number(q.get('limit') || items.length || 1)))
-    return json(res, 200, { items: items.slice(offset, offset + limit), total: items.length })
+    return json(res, 200, { items: items.slice(offset, offset + limit).map(withoutChapters), total: items.length })
   }
 
   if (method === 'POST') {
@@ -76,15 +108,16 @@ export async function bookshelf(method, q, req, res) {
     const result = await store.update('bookshelf.json', cur => {
       const idx = cur.items.findIndex(i => i.id === book.id)
       if (idx >= 0) {
-        // 幂等更新：保留 addedAt，合并字段
-        cur.items[idx] = { ...cur.items[idx], ...book, addedAt: cur.items[idx].addedAt, id: book.id }
+        // 幂等更新：保留 addedAt 与已缓存的章节标题映射，合并字段
+        const prev = cur.items[idx]
+        cur.items[idx] = { ...prev, ...book, addedAt: prev.addedAt, id: book.id, ...(prev.chapters ? { chapters: prev.chapters } : {}) }
       } else {
         cur.items.unshift(book)
       }
       return cur
     })
     const item = result.items.find(i => i.id === book.id)
-    return json(res, 200, { item })
+    return json(res, 200, { item: withoutChapters(item) })
   }
 
   if (method === 'DELETE') {
@@ -104,18 +137,23 @@ export async function bookshelf(method, q, req, res) {
 export async function bookshelfPatch(id, req, res) {
   const body = await readBody(req)
   if (!id) return json(res, 400, { error: '缺 id' })
-  const allowed = ['favorite', 'tags', 'title', 'lastChapterId', 'lastPlayedAt']
+  const allowed = ['favorite', 'tags', 'title', 'lastChapterId', 'lastPlayedAt', 'chapters']
   const result = await store.update('bookshelf.json', cur => {
     const item = cur.items.find(i => i.id === id)
     if (!item) return cur
     for (const k of allowed) {
-      if (Object.prototype.hasOwnProperty.call(body, k)) item[k] = body[k]
+      if (!Object.prototype.hasOwnProperty.call(body, k)) continue
+      if (k === 'chapters') {
+        const norm = normChapters(body.chapters)
+        if (Object.keys(norm).length) item.chapters = norm
+        else delete item.chapters // 空对象 / 清空：删除字段，老数据不缓存也能正常工作
+      } else item[k] = body[k]
     }
     return cur
   })
   const item = result.items.find(i => i.id === id)
   if (!item) return json(res, 404, { error: '书架无此书' })
-  return json(res, 200, { item })
+  return json(res, 200, { item: withoutChapters(item) })
 }
 
 // ---------- 进度 ----------
@@ -195,7 +233,8 @@ function chapterTitleOf(shelfItem, chapterId) {
   }
   if (typeof cache === 'object') {
     const hit = cache[chapterId]
-    return typeof hit === 'string' ? hit : (hit?.title ? String(hit.title) : '')
+    if (typeof hit === 'string') return hit
+    return hit?.title ? String(hit.title) : ''
   }
   return ''
 }

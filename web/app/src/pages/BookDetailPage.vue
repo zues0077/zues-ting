@@ -32,6 +32,8 @@ async function load() {
     if (c.order === 'desc') chapters.value.reverse()
     order.value = c.order
     total.value = c.total
+    // 回写章节 id->title 到书架条目（仅在书架内才写），供历史页显示章节标题
+    if (shelf.byId(bookId.value)) shelf.cacheChapters(bookId.value, chapters.value).catch(() => {})
   } catch (e) { error.value = e.message }
   loading.value = false
 }
@@ -73,8 +75,11 @@ async function playChapter(ch) {
 
 async function addShelf() {
   if (!book.value) return
-  if (shelf.byId(bookId.value)) await shelf.toggleFavorite(bookId.value)
+  const existed = !!shelf.byId(bookId.value)
+  if (existed) await shelf.toggleFavorite(bookId.value)
   else await shelf.add({ ...book.value, id: bookId.value })
+  // 首次加入书架后把已加载的章节目录补回写（否则要刷新详情页才会写）
+  if (!existed && chapters.value.length) shelf.cacheChapters(bookId.value, chapters.value).catch(() => {})
 }
 
 const inShelf = computed(() => !!shelf.byId(bookId.value))

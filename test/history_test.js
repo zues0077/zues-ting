@@ -108,6 +108,49 @@ try {
   r = await req('/api/history?limit=10&offset=99')
   check('越界 offset 返回空', r.body.items.length === 0 && r.body.total === 3, JSON.stringify(r.body))
 
+  console.log('\n[5] 章节标题回写（PATCH chapters）')
+  r = await req('/api/bookshelf/lrts%3A1001', { method: 'PATCH', body: { chapters: { 'lrts:ch1': '第一章 初入江湖', 'lrts:ch2': '第二章 风云再起', '': '空key应丢弃', 'lrts:ch3': '' } } })
+  check('PATCH chapters 200', r.status === 200 && r.body.item?.id === 'lrts:1001', JSON.stringify(r.body))
+  check('响应不带 chapters 字段', r.body.item && !('chapters' in r.body.item), JSON.stringify(Object.keys(r.body.item || {})))
+  r = await req('/api/history?finished=0&limit=200')
+  let hit = r.body.items.find(x => x.bookId === 'lrts:1001' && x.chapterId === 'lrts:ch1')
+  check('回写后 history 返回章节标题', hit && hit.chapterTitle === '第一章 初入江湖', JSON.stringify(hit))
+  const hit2 = (await req('/api/history')).body.items.find(x => x.bookId === 'lrts:1001' && x.chapterId === 'lrts:ch2')
+  check('另一章也带标题', hit2 && hit2.chapterTitle === '第二章 风云再起', JSON.stringify(hit2))
+  r = await req('/api/history')
+  const noTitle = r.body.items.find(x => x.bookId === 'lrts:1002')
+  check('无缓存的书仍回退空串', noTitle && noTitle.chapterTitle === '', JSON.stringify(noTitle))
+
+  // 书架 GET 不带 chapters（响应/缓存不膨胀）
+  const shelf = (await req('/api/bookshelf')).body.items
+  const sA = shelf.find(i => i.id === 'lrts:1001')
+  check('书架 GET 不带 chapters、保留其他字段', sA && !('chapters' in sA) && sA.title === '书A' && sA.tags.length === 0, JSON.stringify(sA))
+  // POST 重新加书不丢已缓存 chapters
+  await req('/api/bookshelf', { method: 'POST', body: { ...bookA, favorite: true } })
+  r = await req('/api/history')
+  check('POST 幂等更新后章节标题仍在', r.body.items.find(x => x.bookId === 'lrts:1001' && x.chapterId === 'lrts:ch1')?.chapterTitle === '第一章 初入江湖')
+
+  // 旧数组形态兼容：直接放一个数组到书架条目（用 PATCH 无法造数组，因 normChapters 会规范化；改为验证数组输入也能被规范化成映射）
+  r = await req('/api/bookshelf/lrts%3A1002', { method: 'PATCH', body: { chapters: [{ id: 'lrts:ch1', title: 'B1章' }, { id: 'lrts:ch2', title: 'B2章' }] } })
+  check('数组形态输入被规范化', r.status === 200)
+  r = await req('/api/history?limit=200')
+  check('数组形态回写后 B 书带标题', r.body.items.find(x => x.bookId === 'lrts:1002')?.chapterTitle === 'B1章', JSON.stringify(r.body.items.find(x => x.bookId === 'lrts:1002')))
+
+  // 超长标题截断 & 数量上限
+  const many = {}
+  for (let i = 0; i < 2100; i++) many['x:' + i] = 'T' + i
+  await req('/api/bookshelf/lrts%3A1002', { method: 'PATCH', body: { chapters: many } })
+  const raw = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'users', 'default', 'bookshelf.json'), 'utf8'))
+  const stored = raw.items.find(i => i.id === 'lrts:1002').chapters
+  check('章节数量上限 2000', stored && Object.keys(stored).length === 2000, String(Object.keys(stored || {}).length))
+  r = await req('/api/bookshelf/lrts%3A1002', { method: 'PATCH', body: { chapters: { 'k:1': 'x'.repeat(500) } } })
+  const raw2 = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'users', 'default', 'bookshelf.json'), 'utf8'))
+  check('标题长度截断 200', raw2.items.find(i => i.id === 'lrts:1002').chapters['k:1']?.length === 200)
+  r = await req('/api/bookshelf/lrts%3A1002', { method: 'PATCH', body: { chapters: {} } })
+  const raw3 = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'users', 'default', 'bookshelf.json'), 'utf8'))
+  check('空 chapters 清除字段', !('chapters' in raw3.items.find(i => i.id === 'lrts:1002')))
+  check('清空后 history 回退空串', (await req('/api/history')).body.items.find(x => x.bookId === 'lrts:1002')?.chapterTitle === '')
+
   console.log('\n结果:', failed ? 'FAIL' : 'ALL_OK')
 } catch (e) {
   console.error('测试异常:', e)
