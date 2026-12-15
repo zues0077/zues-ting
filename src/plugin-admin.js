@@ -1,6 +1,7 @@
 // 插件管理后台逻辑：配置读写(脱敏/加密) + GitHub 更新检查/应用
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import * as store from './store.js'
 import { encrypt, decrypt, mask, isEncrypted } from './crypto-store.js'
@@ -90,16 +91,46 @@ async function remotePluginFiles() {
   return files
 }
 
-// 检查更新：只比对不下载。返回每个插件 added/modified/deleted + 版本
+// 计算本地文件内容的 git blob sha（与 GitHub Trees API 的 sha 同算法）
+function gitBlobSha(buf) {
+  const hash = crypto.createHash('sha1')
+  hash.update(`blob ${buf.length}\0`)
+  hash.update(buf)
+  return hash.digest('hex')
+}
+
+// 本地插件文件基线：现算 sha，账本为空/首次检查也准确
+async function localPluginFiles() {
+  const files = {}
+  let ids = []
+  try { ids = (await fs.readdir(PLUGINS_DIR, { withFileTypes: true }))
+    .filter(d => d.isDirectory() && !d.name.startsWith('.')).map(d => d.name) } catch {}
+  for (const id of ids) {
+    let entries = []
+    try { entries = await fs.readdir(path.join(PLUGINS_DIR, id), { withFileTypes: true }) } catch { continue }
+    for (const ent of entries) {
+      if (!ent.isFile()) continue
+      try {
+        const buf = await fs.readFile(path.join(PLUGINS_DIR, id, ent.name))
+        ;(files[id] ||= {})[ent.name] = gitBlobSha(buf)
+      } catch {}
+    }
+  }
+  return files
+}
+
+// 检查更新：本地文件现算 sha 与远端比对，只比对不下载。
+// 返回每个插件 added/modified/deleted + 版本
 export async function checkUpdates() {
   const remote = await remotePluginFiles()
+  const local = await localPluginFiles()
   const ledger = await store.read('plugin-updates.json')
   const changes = {}
   for (const [id, files] of Object.entries(remote)) {
-    const local = ledger.plugins[id]?.files || {}
-    const added = Object.keys(files).filter(f => !local[f])
-    const modified = Object.keys(files).filter(f => local[f] && local[f].sha !== files[f])
-    const deleted = Object.keys(local).filter(f => !files[f])
+    const base = local[id] || {}
+    const added = Object.keys(files).filter(f => !base[f])
+    const modified = Object.keys(files).filter(f => base[f] && base[f] !== files[f])
+    const deleted = Object.keys(base).filter(f => !files[f])
     if (added.length || modified.length || deleted.length) {
       let version = ''
       try {
@@ -109,6 +140,7 @@ export async function checkUpdates() {
       changes[id] = { added, modified, deleted, version, remoteFiles: files }
     }
   }
+  // 账本仅留痕（上次检查时间/仓库），比对一律以本地现算为准
   await store.update('plugin-updates.json', cur => { cur.repo = REPO; cur.branch = BRANCH; cur.lastCheckedAt = Date.now(); return cur })
   return { repo: REPO, branch: BRANCH, changes }
 }
