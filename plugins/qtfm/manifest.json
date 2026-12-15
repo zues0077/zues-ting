@@ -1,0 +1,21 @@
+{
+  "id": "qtfm",
+  "name": "蜻蜓FM",
+  "version": "1.0.0",
+  "capabilities": ["search", "chapters", "audio"],
+  "probe": {
+    "keywords": ["白眉大侠"],
+    "sampleChapterId": "455732|23535161|1",
+    "timeoutMs": 30000
+  },
+  "permissions": {
+    "network": [
+      "search.qtfm.cn",
+      "i.qtfm.cn",
+      "audio.qtfm.cn",
+      "pic.qtfm.cn",
+      "www.qtfm.cn",
+      "*.qtfm.cn"
+    ]
+  }
+}

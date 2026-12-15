@@ -220,7 +220,9 @@ docker run -d --name zues-ting --restart unless-stopped -p 17960:9528 \
 
 ## 状态
 
-- [x] 宿主核心 + 懒人插件（免登录三段 API，实测搜索/章节/m4a 直链全通）
+- [x] 宿主核心 + 懒人插件（lrts，免登录三段 API，实测搜索/章节/m4a 直链全通）
+- [x] 蜻蜓FM 插件（qtfm，免登录三段接口 + HMAC-MD5 签名 302 到明文 m4a CDN）
+- [x] 番茄听书插件（fanqie，openfanqie 签名 + spade_a→key + CENC AES-CTR 纯 JS 解密，本地流 /audio/stream 直出）
 - [x] 在线听书网站（Vue 3：发现/搜索/详情/播放器/书架/历史/设置）
 - [x] 服务端存储（书架/进度/设置，原子写 + 串行锁，按用户隔离）
 - [x] 账号密码认证（Basic + scrypt 哈希 + Cookie 登录态）

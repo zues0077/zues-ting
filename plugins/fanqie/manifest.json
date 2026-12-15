@@ -1,0 +1,19 @@
+{
+  "id": "fanqie",
+  "name": "番茄听书",
+  "version": "1.0.0",
+  "capabilities": ["search", "chapters", "audio"],
+  "probe": {
+    "keywords": ["白眉大侠"],
+    "sampleChapterId": "7644856409846205465|7644855976213875737|0",
+    "timeoutMs": 90000
+  },
+  "permissions": {
+    "network": [
+      "api5-normal-sinfonlinea.fqnovel.com",
+      "log5-applog-lq.fqnovel.com",
+      "*.fqnovelvod.com",
+      "*.fqnovelpic.com"
+    ]
+  }
+}

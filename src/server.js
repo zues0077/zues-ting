@@ -1,6 +1,8 @@
 // 有声书网关宿主服务：对外三接口 search/chapters/audio + 健康检查
 import http from 'node:http'
 import path from 'node:path'
+import crypto from 'node:crypto'
+import fsSync from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import './logger.js' // 先包装 console，后续日志都入环
 import { PluginRegistry } from './registry.js'
@@ -57,7 +59,64 @@ function splitId(id) {
   return { source: id.slice(0, i), opaque: id.slice(i + 1) }
 }
 
-// audio 支持两种返回：{url,headers,expiresAt} JSON，或 302 重定向（?redirect=1）
+// 本地音频直出：/audio/stream?source=<src>&chapter_id=<raw>&exp=<ts>&t=<hmac>
+// 签发与校验用 .auth-secret 同款服务端密钥；只允许播放插件给出的已解密缓存文件（不读任意路径）
+function checkStreamToken(src, chapterId, exp, t) {
+  if (!t || !exp || Date.now() > Number(exp)) return false
+  const sec = loadStreamSecret()
+  const want = crypto.createHmac('sha256', sec).update(`${src}|${chapterId}|${exp}`).digest('base64url')
+  const a = Buffer.from(String(t)), b = Buffer.from(want)
+  return a.length === b.length && crypto.timingSafeEqual(a, b)
+}
+let _streamSec = null
+function loadStreamSecret() {
+  if (_streamSec) return _streamSec
+  try { _streamSec = fsSync.readFileSync(accounts.paths.SECRET_FILE) } catch { _streamSec = crypto.randomBytes(32) }
+  return _streamSec
+}
+function makeStreamUrl(src, chapterId, base) {
+  const exp = Date.now() + 2 * 3600 * 1000
+  const sec = loadStreamSecret()
+  const t = crypto.createHmac('sha256', sec).update(`${src}|${chapterId}|${exp}`).digest('base64url')
+  return `${base || ''}/audio/stream?source=${encodeURIComponent(src)}&chapter_id=${encodeURIComponent(chapterId)}&exp=${exp}&t=${t}`
+}
+
+// 直出本地文件 + Range 支持
+async function serveLocalAudio(req, res, file) {
+  let st
+  try { st = await fsSync.promises.stat(file) } catch { return json(res, 404, { error: '音频缓存不存在' }) }
+  if (!st.isFile() || st.size <= 0) return json(res, 404, { error: '音频缓存为空' })
+  const total = st.size
+  const range = req.headers.range
+  const head = {
+    'Content-Type': 'audio/mp4',
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'private, max-age=3600',
+  }
+  if (range) {
+    const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim())
+    if (!m) { res.writeHead(416, { ...head, 'Content-Range': `bytes */${total}` }); return res.end() }
+    let start = m[1] === '' ? null : Number(m[1])
+    let end = m[2] === '' ? null : Number(m[2])
+    if (start === null && end !== null) { start = Math.max(0, total - end); end = total - 1 }
+    else if (start === null) { start = 0; end = total - 1 }
+    else if (end === null || end >= total) end = total - 1
+    if (start > end || start >= total) { res.writeHead(416, { ...head, 'Content-Range': `bytes */${total}` }); return res.end() }
+    res.writeHead(206, {
+      ...head,
+      'Content-Range': `bytes ${start}-${end}/${total}`,
+      'Content-Length': end - start + 1,
+    })
+    if (req.method === 'HEAD') return res.end()
+    fsSync.createReadStream(file, { start, end }).pipe(res)
+    return
+  }
+  res.writeHead(200, { ...head, 'Content-Length': total })
+  if (req.method === 'HEAD') return res.end()
+  fsSync.createReadStream(file).pipe(res)
+}
+
+// audio 支持三种返回：{url,headers,expiresAt} JSON，或 302 重定向（?redirect=1），或插件解密本地文件 localFile（返回 localUrl 指向 /audio/stream）
 async function handleAudio(req, res, q) {
   const raw = q.get('chapter_id') || q.get('id') || ''
   const { source, opaque } = splitId(raw)
@@ -68,7 +127,14 @@ async function handleAudio(req, res, q) {
 
   try {
     const result = await rec.impl.audio(opaque, rec.host)
-    if (!result || !result.url) return json(res, 502, { error: '插件未返回音频地址', source: src })
+    if (!result) return json(res, 502, { error: '插件未返回音频地址', source: src })
+    if (result.localFile) {
+      // 本地解密文件（如番茄）：签发 2 小时流地址；?redirect=1 直接 302 到该流地址
+      const streamUrl = makeStreamUrl(src, raw, '')
+      if (q.get('redirect') === '1') { res.writeHead(302, { Location: streamUrl }); return res.end() }
+      return json(res, 200, { url: streamUrl, localUrl: streamUrl, headers: {}, expiresAt: Date.now() + 2 * 3600 * 1000, source: src, contentType: result.contentType || 'audio/mp4', codec: result.codec || '', duration: result.duration || 0 })
+    }
+    if (!result.url) return json(res, 502, { error: '插件未返回音频地址', source: src })
     if (q.get('redirect') === '1') {
       res.writeHead(302, { Location: result.url })
       return res.end()
@@ -84,6 +150,27 @@ async function handleAudio(req, res, q) {
   }
 }
 
+// 本地流直出（/audio/stream）：验签后调插件 audio 取 localFile 再 Range 输出
+async function handleAudioStream(req, res, q) {
+  const raw = q.get('chapter_id') || ''
+  const { source, opaque } = splitId(raw)
+  const src = source || q.get('source')
+  const exp = q.get('exp') || ''
+  const t = q.get('t') || ''
+  if (!src || !raw) return json(res, 400, { error: '缺 source/chapter_id' })
+  // 校验时 chapter_id 是「带 source 前缀的完整 id」（makeStreamUrl 签发用 raw）
+  if (!checkStreamToken(src, raw, exp, t)) return json(res, 403, { error: '流地址无效或已过期' })
+  const rec = registry.get(src)
+  if (!rec) return json(res, 404, { error: '未知 source: ' + src })
+  try {
+    const result = await rec.impl.audio(opaque, rec.host)
+    if (!result?.localFile) return json(res, 502, { error: '插件未返回本地音频' })
+    return serveLocalAudio(req, res, result.localFile)
+  } catch (e) {
+    return json(res, 502, { error: e.message, source: src })
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const u = new URL(req.url, 'http://localhost')
@@ -93,8 +180,14 @@ const server = http.createServer(async (req, res) => {
     if (u.pathname === '/healthz') return json(res, 200, { ok: true, plugins: registry.list().map(p => p.id) })
 
     // 静态资源 / SPA fallback（免认证，登录页可见）；已知接口由 serveStatic 内部跳过
+    // /audio/stream 必须绕过 serveStatic（它已在 API_PATHS 里，但 auth 走签名验签不走登录）
     const handled = await api.serveStatic(req, res, u.pathname)
     if (handled) return
+
+    // 本地音频流（签名直出，免登录但验 HMAC 签名）：/audio/stream?source=&chapter_id=&exp=&t=
+    if (u.pathname === '/audio/stream') {
+      return handleAudioStream(req, res, q)
+    }
 
     // 业务 API（书架/进度/设置 + 插件管理）需认证
     // 多账号：认证后解析出身份，在 withUser(uid) 上下文里执行业务读写（数据目录隔离）

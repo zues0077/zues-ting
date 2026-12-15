@@ -83,10 +83,12 @@ async function remotePluginFiles() {
   for (const item of tree.tree || []) {
     if (item.type !== 'blob' || !item.path.startsWith('plugins/')) continue
     const rest = item.path.slice('plugins/'.length)
-    if (!rest.includes('/')) continue // 只要 plugins/<id>/file
-    const [id, ...parts] = rest.split('/')
-    if (parts.length !== 1) continue // 一层文件
-    ;(files[id] ||= {})[parts[0]] = item.sha
+    const slash = rest.indexOf('/')
+    if (slash <= 0) continue // 只要 plugins/<id>/<file>（含子目录）
+    const id = rest.slice(0, slash)
+    if (id.startsWith('.')) continue // 本地更新临时/备份目录不入库
+    const rel = rest.slice(slash + 1)
+    ;(files[id] ||= {})[rel] = item.sha
   }
   return files
 }
@@ -99,6 +101,19 @@ function gitBlobSha(buf) {
   return hash.digest('hex')
 }
 
+// 递归列插件目录下所有文件（相对路径，统一用 / 分隔），跳过隐藏目录/文件
+async function walkPluginFiles(dir, prefix = '', out = []) {
+  let entries = []
+  try { entries = await fs.readdir(dir, { withFileTypes: true }) } catch { return out }
+  for (const ent of entries) {
+    if (ent.name.startsWith('.')) continue // 含 .cache / .fanqie.update-* / .bak-*
+    const rel = prefix ? `${prefix}/${ent.name}` : ent.name
+    if (ent.isDirectory()) await walkPluginFiles(path.join(dir, ent.name), rel, out)
+    else if (ent.isFile()) out.push(rel)
+  }
+  return out
+}
+
 // 本地插件文件基线：现算 sha，账本为空/首次检查也准确
 async function localPluginFiles() {
   const files = {}
@@ -106,13 +121,10 @@ async function localPluginFiles() {
   try { ids = (await fs.readdir(PLUGINS_DIR, { withFileTypes: true }))
     .filter(d => d.isDirectory() && !d.name.startsWith('.')).map(d => d.name) } catch {}
   for (const id of ids) {
-    let entries = []
-    try { entries = await fs.readdir(path.join(PLUGINS_DIR, id), { withFileTypes: true }) } catch { continue }
-    for (const ent of entries) {
-      if (!ent.isFile()) continue
+    for (const rel of await walkPluginFiles(path.join(PLUGINS_DIR, id))) {
       try {
-        const buf = await fs.readFile(path.join(PLUGINS_DIR, id, ent.name))
-        ;(files[id] ||= {})[ent.name] = gitBlobSha(buf)
+        const buf = await fs.readFile(path.join(PLUGINS_DIR, id, ...rel.split('/')))
+        ;(files[id] ||= {})[rel] = gitBlobSha(buf)
       } catch {}
     }
   }
@@ -156,10 +168,13 @@ export async function applyUpdate(id, { registry, probeFn } = {}) {
   const bakDir = path.join(PLUGINS_DIR, `.${id}.bak-${Date.now()}`)
   await fs.mkdir(tmpDir, { recursive: true })
   try {
-    // 下载所有远端文件到临时目录
+    // 下载所有远端文件到临时目录（支持嵌套子目录：逐段编码保留 /）
     for (const name of Object.keys(plan.remoteFiles)) {
-      const content = await gh(`/contents/plugins/${id}/${encodeURIComponent(name)}?ref=${encodeURIComponent(BRANCH)}`, { raw: true })
-      await fs.writeFile(path.join(tmpDir, name), content)
+      const encPath = name.split('/').map(encodeURIComponent).join('/')
+      const content = await gh(`/contents/plugins/${id}/${encPath}?ref=${encodeURIComponent(BRANCH)}`, { raw: true })
+      const dest = path.join(tmpDir, ...name.split('/'))
+      await fs.mkdir(path.dirname(dest), { recursive: true })
+      await fs.writeFile(dest, content)
     }
     // 校验 manifest.id 一致、能力齐全
     const mf = JSON.parse(await fs.readFile(path.join(tmpDir, 'manifest.json'), 'utf8'))

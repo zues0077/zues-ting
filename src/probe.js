@@ -61,7 +61,10 @@ async function probeOne(rec) {
     }
     await timed('audio', async () => {
       const r = await impl.audio(audioChapterId, host)
-      if (!r?.url || !/^https?:\/\//.test(r.url)) throw new Error('音频直链无效')
+      // 插件可返回 CDN 直链（url）或本地解密缓存文件（localFile，由宿主 /audio/stream 直出）
+      const okUrl = typeof r?.url === 'string' && /^https?:\/\//.test(r.url)
+      const okLocal = typeof r?.localFile === 'string' && r.localFile.length > 0
+      if (!okUrl && !okLocal) throw new Error('音频直链无效')
       return { count: 1 }
     })
     return { status: 'green', stages, error: '' }
