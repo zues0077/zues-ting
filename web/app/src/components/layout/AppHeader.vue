@@ -1,6 +1,13 @@
 <script setup>
 import { useAuthStore } from '../../stores/auth.js'
 const auth = useAuthStore()
+// 管理区子导航：总览/日志/调试台/设置
+const adminTabs = [
+  { to: '/admin', label: '总览' },
+  { to: '/admin/logs', label: '日志中心' },
+  { to: '/admin/api', label: 'API 调试台' },
+  { to: '/admin/settings', label: '设置' },
+]
 </script>
 
 <template>
@@ -20,5 +27,18 @@ const auth = useAuthStore()
         <button class="btn ghost sm" v-if="auth.token" @click="auth.logout()">退出</button>
       </div>
     </div>
+    <div class="admin-tabs" v-if="$route.path.startsWith('/admin')">
+      <div class="inner">
+        <RouterLink v-for="t in adminTabs" :key="t.to" :to="t.to" exact-active-class="active" class="admin-tab">{{ t.label }}</RouterLink>
+      </div>
+    </div>
   </header>
 </template>
+
+<style scoped>
+.admin-tabs { border-top: 1px solid var(--border); background: rgba(255,255,255,.02); }
+.admin-tabs .inner { display: flex; gap: 4px; }
+.admin-tab { padding: 8px 14px; font-size: 13px; color: var(--text-2); border-radius: 8px 8px 0 0; }
+.admin-tab:hover { color: var(--text); }
+.admin-tab.active { color: var(--brand); font-weight: 600; }
+</style>

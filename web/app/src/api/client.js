@@ -81,6 +81,15 @@ export const adminApi = {
   probeAll: () => post('/api/plugins/probe/run'),
   logs: (params) => get('/api/logs?' + new URLSearchParams(params || {})),
   clearLogs: () => request('/api/logs', { method: 'DELETE' }),
+  // SSE 实时日志流：返回 { close() }；onItem 每条新日志回调一次
+  logsStream(onItem, onError) {
+    const es = new EventSource('/api/logs/stream')
+    es.onmessage = (ev) => {
+      try { onItem(JSON.parse(ev.data)) } catch {}
+    }
+    if (onError) es.onerror = () => onError()
+    return { close: () => es.close() }
+  },
   checkUpdates: () => get('/api/plugins/updates/check'),
   applyUpdates: (ids) => post('/api/plugins/updates/apply', { ids }),
 }

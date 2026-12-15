@@ -79,11 +79,13 @@ export async function handlePluginApi(method, pathname, q, req, res, ctx) {
   if (p === '/api/logs' && method === 'GET') {
     return json(res, 200, logger.query({
       level: q.get('level'), source: q.get('source'), q: q.get('q'),
-      since: q.get('since'), limit: Number(q.get('limit') || 200), cursor: q.get('cursor'),
+      since: q.get('since'), before: q.get('before'),
+      limit: Number(q.get('limit') || 200), cursor: q.get('cursor'),
     })), true
   }
   if (p === '/api/logs' && method === 'DELETE') { logger.clear(); return json(res, 200, { ok: true }), true }
   if (p === '/api/logs/stream') {
+    if (logger.subscriberCount() >= 20) return json(res, 429, { error: '日志订阅数已达上限' })
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' })
     res.write(': connected\n\n')
     const un = logger.subscribe(item => { try { res.write(`data: ${JSON.stringify(item)}\n\n`) } catch {} })

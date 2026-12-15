@@ -20,6 +20,7 @@ const auth = makeAuth()
 const registry = new PluginRegistry(path.join(ROOT, 'plugins'))
 
 function json(res, status, obj) {
+  if (res.headersSent) return // SSE/429 等已写出响应头时不再覆盖，避免 ERR_HTTP_HEADERS_SENT
   const body = JSON.stringify(obj)
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body) })
   res.end(body)
@@ -92,7 +93,6 @@ const server = http.createServer(async (req, res) => {
       await api.handleApi(req.method, u.pathname, q, req, res)
       return
     }
-
     if (!checkAuth(req)) return auth.challenge(res)
     if (u.pathname === '/sources') return json(res, 200, { sources: registry.list() })
 
@@ -140,6 +140,7 @@ await store.init()
 await registry.loadAll()
 server.listen(PORT, HOST, () => {
   console.log(`[gateway] listening on http://${HOST}:${PORT}`)
+  console.log('[gateway] version:', '0.4.0-dev', 'node:', process.version)
   console.log('[gateway] plugins:', registry.list().map(p => p.id).join(', ') || '(none)')
   console.log('[gateway] data dir:', store.paths.DATA_DIR)
 })

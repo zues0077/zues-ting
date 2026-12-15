@@ -42,6 +42,8 @@ export function initAudio() {
       a.pause(); player.setSleep(0, '')
       return
     }
+    // 设置页"自动连播"关闭时不自动切下一章
+    if (player.autoNext === false) return
     if (player.context.order) player.next().catch(() => {})
   })
   a.addEventListener('error', () => {

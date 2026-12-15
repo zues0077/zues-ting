@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
+import { usePlayerStore } from './player.js'
 
-export const useAuthStore = defineStore('auth', {
-  state: () => ({
+export const useAuthStore = defineStore('auth', {  state: () => ({
     user: '',
     token: '', // btoa(user:pass)
     ready: false,
@@ -50,6 +50,8 @@ export const useAuthStore = defineStore('auth', {
       this.token = token
       sessionStorage.setItem('zt_auth_token', token)
       sessionStorage.setItem('zt_auth_user', user)
+      // 登录成功后同步服务端播放设置
+      try { usePlayerStore().applyServerSettings() } catch {}
       return true
     },
     logout() {

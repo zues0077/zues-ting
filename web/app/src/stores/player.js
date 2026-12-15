@@ -20,6 +20,7 @@ export const usePlayerStore = defineStore('player', {
     sheetOpen: false,
     error: '',
     loading: false,
+    autoNext: true, // 设置页"自动连播"，settings 加载后覆盖
     _lastReportAt: 0,
   }),
   getters: {
@@ -150,5 +151,14 @@ export const usePlayerStore = defineStore('player', {
       this.reportServer(true)
     },
     setSleep(endsAt, mode) { this.sleep = { endsAt, mode }; this.persist() },
+    // 从服务端设置应用播放偏好（App 启动时调用一次）
+    async applyServerSettings() {
+      try {
+        const r = await api.settings()
+        const pb = r.settings?.playback || {}
+        if (typeof pb.autoNext === 'boolean') this.autoNext = pb.autoNext
+        if (pb.defaultRate && !this._rateTouched) this.setRate(pb.defaultRate)
+      } catch {}
+    },
   },
 })

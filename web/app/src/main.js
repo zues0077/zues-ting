@@ -22,6 +22,9 @@ onUnauthorized(() => {
   auth.onUnauthorized()
 })
 
+// 登录态下拉服务端播放设置（autoNext / defaultRate）；登录成功后也拉一次
+if (auth.token) player.applyServerSettings()
+
 auth.probe().finally(() => {
   app.use(router)
   app.mount('#app')
