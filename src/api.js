@@ -185,6 +185,57 @@ export async function progress(method, q, req, res) {
   return json(res, 405, { error: 'method not allowed' })
 }
 
+// 章节标题：只在本地书籍条目里有缓存时读（禁忌：不为标题发外部请求），拿不到留空
+function chapterTitleOf(shelfItem, chapterId) {
+  const cache = shelfItem?.chapters
+  if (!cache) return ''
+  if (Array.isArray(cache)) {
+    const hit = cache.find(c => c && (c.id === chapterId || c.chapterId === chapterId))
+    return hit?.title ? String(hit.title) : ''
+  }
+  if (typeof cache === 'object') {
+    const hit = cache[chapterId]
+    return typeof hit === 'string' ? hit : (hit?.title ? String(hit.title) : '')
+  }
+  return ''
+}
+
+// ---------- 历史记录 ----------
+// 把 progress.json 的 books.*.chapters 扁平化，按 playedAt 倒序；支持 limit/offset 与 ?finished=0/1
+export async function history(method, q, req, res) {
+  if (method !== 'GET') return json(res, 405, { error: 'method not allowed' })
+  const data = await store.read('progress.json')
+  const shelf = await store.read('bookshelf.json')
+  const shelfById = new Map((shelf.items || []).map(i => [i.id, i]))
+  const list = []
+  for (const [bookId, b] of Object.entries(data.books || {})) {
+    const s = shelfById.get(bookId)
+    for (const [chapterId, c] of Object.entries(b.chapters || {})) {
+      if (!c || typeof c !== 'object') continue
+      list.push({
+        bookId,
+        source: b.source || s?.source || '',
+        title: b.title || s?.title || '',
+        chapterId,
+        chapterTitle: chapterTitleOf(s, chapterId),
+        positionMs: Number(c.positionMs || 0),
+        durationMs: Number(c.durationMs || 0),
+        percent: Number(c.percent || 0),
+        finished: !!c.finished,
+        playedAt: Number(c.playedAt || 0),
+      })
+    }
+  }
+  const fin = q.get('finished')
+  let filtered = list
+  if (fin === '1') filtered = list.filter(x => x.finished)
+  else if (fin === '0') filtered = list.filter(x => !x.finished)
+  filtered.sort((a, b) => b.playedAt - a.playedAt)
+  const offset = Math.max(0, Number(q.get('offset') || 0))
+  const limit = Math.min(200, Math.max(1, Number(q.get('limit') || filtered.length || 1)))
+  return json(res, 200, { items: filtered.slice(offset, offset + limit), total: filtered.length })
+}
+
 // 单本进度查询：/api/progress/:bookId
 export async function progressOne(bookId, res) {
   const data = await store.read('progress.json')
@@ -293,6 +344,8 @@ export async function handleApi(method, pathname, q, req, res) {
   if (p === '/api/bookshelf') { await bookshelf(method, q, req, res); return true }
   let m = p.match(/^\/api\/bookshelf\/([^/]+)$/)
   if (m && method === 'PATCH') { await bookshelfPatch(decodeURIComponent(m[1]), req, res); return true }
+
+  if (p === '/api/history') { await history(method, q, req, res); return true }
 
   if (p === '/api/progress') { await progress(method, q, req, res); return true }
   m = p.match(/^\/api\/progress\/continue$/)

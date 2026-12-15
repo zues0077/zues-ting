@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, watch, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
 import { useCatalogStore } from '../stores/catalog.js'
 import { useBookshelfStore } from '../stores/bookshelf.js'
@@ -49,6 +49,16 @@ onMounted(async () => {
   await load()
 })
 watch(bookId, load)
+
+// 从历史记录跳转带 ?chapter= 时：定位到该章并高亮
+const locateId = computed(() => String(route.query.chapter || ''))
+const locateIndex = computed(() => chapters.value.findIndex(c => c.id === locateId.value))
+watch([locateIndex, loading], async ([idx]) => {
+  if (idx < 0) return
+  if (idx >= visible.value) visible.value = Math.ceil((idx + 1) / 60) * 60
+  await nextTick()
+  document.querySelector('.chapter-row.locate')?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+}, { immediate: true })
 
 function toggleOrder() {
   order.value = order.value === 'asc' ? 'desc' : 'asc'
@@ -106,7 +116,7 @@ const pctOf = (ch) => {
       </div>
       <div class="chapter-list">
         <div v-for="ch in chapters.slice(0, visible)" :key="ch.id"
-          class="chapter-row" :class="{current: ch.id===player.currentChapterId}" @click="playChapter(ch)">
+          class="chapter-row" :class="{current: ch.id===player.currentChapterId, locate: ch.id===locateId}" @click="playChapter(ch)">
           <span class="num">{{ ch.section || '' }}</span>
           <span class="nm">{{ ch.title }}</span>
           <span class="pct" v-if="pctOf(ch) > 0">{{ pctOf(ch) }}%</span>
@@ -123,4 +133,5 @@ const pctOf = (ch) => {
 
 <style scoped>
 .detail-cover { max-width: 180px; }
+.chapter-row.locate { box-shadow: inset 2px 0 0 var(--accent); background: rgba(230,184,78,.08); }
 </style>

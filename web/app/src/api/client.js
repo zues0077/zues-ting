@@ -67,6 +67,12 @@ export const api = {
   reportProgress: (data) => put('/api/progress', data),
   settings: () => get('/api/settings'),
   saveSettings: (values) => put('/api/settings', { values }),
+  history: (params = {}) => {
+    const qs = new URLSearchParams()
+    for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') qs.set(k, v)
+    const s = qs.toString()
+    return get('/api/history' + (s ? '?' + s : ''))
+  },
 }
 
 // 插件管理接口

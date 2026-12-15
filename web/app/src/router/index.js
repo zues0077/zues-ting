@@ -3,6 +3,7 @@ import DiscoverPage from '../pages/DiscoverPage.vue'
 import SearchPage from '../pages/SearchPage.vue'
 import BookDetailPage from '../pages/BookDetailPage.vue'
 import BookshelfPage from '../pages/BookshelfPage.vue'
+import HistoryPage from '../pages/HistoryPage.vue'
 import AdminPage from '../pages/AdminPage.vue'
 import LogsPage from '../pages/LogsPage.vue'
 import ApiPlaygroundPage from '../pages/ApiPlaygroundPage.vue'
@@ -16,6 +17,7 @@ export const router = createRouter({
     { path: '/find', name: 'search', component: SearchPage },
     { path: '/book/:id', name: 'book', component: BookDetailPage },
     { path: '/shelf', name: 'shelf', component: BookshelfPage },
+    { path: '/history', name: 'history', component: HistoryPage },
     { path: '/admin', name: 'admin', component: AdminPage },
     { path: '/admin/logs', name: 'admin-logs', component: LogsPage },
     { path: '/admin/api', name: 'admin-api', component: ApiPlaygroundPage },
