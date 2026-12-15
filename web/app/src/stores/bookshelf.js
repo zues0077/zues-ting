@@ -6,14 +6,21 @@ export const useBookshelfStore = defineStore('bookshelf', {
   state: () => ({
     items: [], // 服务器书架条目
     loaded: false,
-    filter: { source: 'all', onlyFavorite: false, q: '' },
+    filter: { source: 'all', onlyFavorite: false, q: '', tag: '' }, // tag: '' 全部 / '__none__' 未分组 / 具体标签名
   }),
   getters: {
     byId: (s) => (id) => s.items.find(i => i.id === id),
+    allTags: (s) => {
+      const set = new Set()
+      for (const i of s.items) for (const t of (i.tags || [])) if (t) set.add(t)
+      return [...set]
+    },
     filtered: (s) => {
       let list = s.items.slice()
       if (s.filter.source !== 'all') list = list.filter(i => i.source === s.filter.source)
       if (s.filter.onlyFavorite) list = list.filter(i => i.favorite)
+      if (s.filter.tag === '__none__') list = list.filter(i => !(i.tags || []).length)
+      else if (s.filter.tag) list = list.filter(i => (i.tags || []).includes(s.filter.tag))
       const q = (s.filter.q || '').trim().toLowerCase()
       if (q) list = list.filter(i => (i.title || '').toLowerCase().includes(q))
       return list.sort((a, b) => (b.lastPlayedAt || b.addedAt) - (a.lastPlayedAt || a.addedAt))
@@ -49,6 +56,14 @@ export const useBookshelfStore = defineStore('bookshelf', {
       const r = await api.patchBook(id, { favorite: !item.favorite })
       Object.assign(item, r.item)
       save('zt_shelf_cache', this.items)
+    },
+    async setTags(id, tags) {
+      const clean = [...new Set((Array.isArray(tags) ? tags : []).map(t => String(t).trim()).filter(Boolean))]
+      const r = await api.patchBook(id, { tags: clean })
+      const item = this.byId(id)
+      if (item) Object.assign(item, r.item)
+      save('zt_shelf_cache', this.items)
+      return r.item
     },
     // 由播放器调用：同步进度角标
     touch(id, chapterId) {
