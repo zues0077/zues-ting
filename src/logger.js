@@ -1,0 +1,63 @@
+// 环形日志：捕获 console + 插件日志，统一脱敏，支持订阅(SSE)。零依赖。
+const MAX = 1000
+const buffer = []
+const subscribers = new Set()
+
+const SENSITIVE = /(cookie|token|password|authorization|secret|api[_-]?key|vkey|pass_hash)\s*[=:]\s*[^\s,;]+/gi
+function mask(s) {
+  return String(s).replace(SENSITIVE, (m, k) => `${k}=***`)
+}
+
+function safeStringify(x) {
+  if (typeof x === 'string') return x
+  if (x instanceof Error) return x.stack || x.message
+  try { return JSON.stringify(x) } catch { return String(x) }
+}
+
+function push(level, source, args) {
+  const msg = mask(args.map(safeStringify).join(' ')).slice(0, 4000)
+  const item = { ts: Date.now(), level, source: source || 'system', msg }
+  buffer.push(item)
+  if (buffer.length > MAX) buffer.shift()
+  for (const fn of subscribers) { try { fn(item) } catch {} }
+}
+
+export function pushLog(source, level, ...args) { push(level, source, args) }
+
+// 包装 console，把现有 server/registry 的日志收进 ring（保留原始输出）
+const orig = {
+  log: console.log.bind(console),
+  info: console.info.bind(console),
+  warn: console.warn.bind(console),
+  error: console.error.bind(console),
+}
+console.log = (...a) => { push('info', 'system', a); orig.log(...a) }
+console.info = (...a) => { push('info', 'system', a); orig.info(...a) }
+console.warn = (...a) => { push('warn', 'system', a); orig.warn(...a) }
+console.error = (...a) => { push('error', 'system', a); orig.error(...a) }
+
+export function query({ level, source, q, since, limit = 200, cursor } = {}) {
+  let list = buffer
+  if (level) list = list.filter(x => x.level === level)
+  if (source) list = list.filter(x => x.source === source)
+  if (q) list = list.filter(x => x.msg.includes(q))
+  if (since) list = list.filter(x => x.ts >= Number(since))
+  if (cursor) list = list.filter(x => x.ts > Number(cursor))
+  const items = list.slice(-Math.min(limit, MAX))
+  return { items, nextCursor: items.length ? items[items.length - 1].ts : (cursor ? Number(cursor) : 0) }
+}
+
+export function clear() { buffer.length = 0 }
+
+export function subscribe(fn) {
+  subscribers.add(fn)
+  return () => subscribers.delete(fn)
+}
+
+export function makePluginLog(sourceId) {
+  return {
+    info: (...a) => pushLog(sourceId, 'info', ...a),
+    warn: (...a) => pushLog(sourceId, 'warn', ...a),
+    error: (...a) => pushLog(sourceId, 'error', ...a),
+  }
+}

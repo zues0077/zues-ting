@@ -3,6 +3,11 @@
   "name": "懒人听书",
   "version": "1.0.0",
   "capabilities": ["search", "chapters", "audio"],
+  "probe": {
+    "keywords": ["评书"],
+    "sampleChapterId": "2418691900000001|24186919|1",
+    "timeoutMs": 20000
+  },
   "permissions": {
     "network": [
       "shapi.lanrentingshu.com",

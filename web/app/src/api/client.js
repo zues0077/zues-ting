@@ -68,3 +68,19 @@ export const api = {
   settings: () => get('/api/settings'),
   saveSettings: (values) => put('/api/settings', { values }),
 }
+
+// 插件管理接口
+export const adminApi = {
+  plugins: () => get('/api/plugins'),
+  setPluginState: (id, enabled) => put(`/api/plugins/${encodeURIComponent(id)}/state`, { enabled }),
+  reloadPlugin: (id) => post(`/api/plugins/${encodeURIComponent(id)}/reload`),
+  getConfig: (id) => get(`/api/plugins/${encodeURIComponent(id)}/config`),
+  saveConfig: (id, values) => put(`/api/plugins/${encodeURIComponent(id)}/config`, { values }),
+  probeStatus: (detail) => get('/api/plugins/probe/status' + (detail ? '?detail=1' : '')),
+  probePlugin: (id) => post(`/api/plugins/${encodeURIComponent(id)}/probe`),
+  probeAll: () => post('/api/plugins/probe/run'),
+  logs: (params) => get('/api/logs?' + new URLSearchParams(params || {})),
+  clearLogs: () => request('/api/logs', { method: 'DELETE' }),
+  checkUpdates: () => get('/api/plugins/updates/check'),
+  applyUpdates: (ids) => post('/api/plugins/updates/apply', { ids }),
+}

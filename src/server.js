@@ -2,10 +2,12 @@
 import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import './logger.js' // 先包装 console，后续日志都入环
 import { PluginRegistry } from './registry.js'
 import { makeAuth } from './auth.js'
 import * as store from './store.js'
 import * as api from './api.js'
+import * as pluginApi from './plugin-api.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
@@ -82,9 +84,11 @@ const server = http.createServer(async (req, res) => {
     const handled = await api.serveStatic(req, res, u.pathname)
     if (handled) return
 
-    // 业务 API（书架/进度/设置）需认证
+    // 业务 API（书架/进度/设置 + 插件管理）需认证
     if (u.pathname.startsWith('/api/')) {
       if (!checkAuth(req)) return auth.challenge(res)
+      const handledByPlugin = await pluginApi.handlePluginApi(req.method, u.pathname, q, req, res, { registry })
+      if (handledByPlugin) return
       await api.handleApi(req.method, u.pathname, q, req, res)
       return
     }

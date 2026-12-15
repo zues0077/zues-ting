@@ -83,10 +83,11 @@ function rawRequest(url, { method = 'GET', headers = {}, body = null, timeoutMs 
 }
 
 // 构造给插件的 host 对象
-export function makeHost(sourceId, manifest) {
+export function makeHost(sourceId, manifest, opts = {}) {
   const log = makeLog(sourceId)
   const cache = new Cache()
   const allowlist = manifest?.permissions?.network || []
+  const config = opts.config || {}
 
   async function request(url, opts = {}) {
     if (!hostAllowed(url, allowlist)) throw new Error('domain not allowed by plugin: ' + url)
@@ -111,6 +112,7 @@ export function makeHost(sourceId, manifest) {
   return {
     log,
     cache,
+    config, // 插件配置（敏感字段已由 registry 解密注入）
     sleep,
     // 文本请求
     async getText(url, opts = {}) {

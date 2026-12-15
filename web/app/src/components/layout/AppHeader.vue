@@ -14,6 +14,7 @@ const auth = useAuthStore()
         <RouterLink to="/" exact-active-class="active">发现</RouterLink>
         <RouterLink to="/find" active-class="active">搜索</RouterLink>
         <RouterLink to="/shelf" active-class="active">书架</RouterLink>
+        <RouterLink to="/admin" active-class="active">管理</RouterLink>
       </nav>
       <div class="header-right">
         <button class="btn ghost sm" v-if="auth.token" @click="auth.logout()">退出</button>

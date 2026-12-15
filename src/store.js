@@ -23,6 +23,10 @@ const DEFAULTS = {
     ui: { theme: 'dark', language: 'zh-CN', pageSize: 20 },
     network: { audioProxy: false, proxyTimeoutMs: 15000 },
   }),
+  'plugin-states.json': () => ({ version: 1, updatedAt: 0, disabled: [] }),
+  'plugin-configs.enc.json': () => ({ version: 1, updatedAt: 0, plugins: {} }),
+  'plugin-probe-status.json': () => ({ version: 1, updatedAt: 0, plugins: {} }),
+  'plugin-updates.json': () => ({ version: 1, updatedAt: 0, repo: '', branch: 'main', plugins: {} }),
 }
 
 // filePath -> Promise 串行链
