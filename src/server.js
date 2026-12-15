@@ -4,6 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { PluginRegistry } from './registry.js'
 import { makeAuth } from './auth.js'
+import fs from 'node:fs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
@@ -75,6 +76,15 @@ const server = http.createServer(async (req, res) => {
 
     // 健康检查免认证，供容器 healthcheck / 探针使用
     if (u.pathname === '/healthz') return json(res, 200, { ok: true, plugins: registry.list().map(p => p.id) })
+
+    // Web 管理页封面（免认证，页面内的 /sources 请求自行走 Basic Auth）
+    if (u.pathname === '/' || u.pathname === '/index.html') {
+      try {
+        const html = await fs.promises.readFile(path.join(ROOT, 'web', 'index.html'))
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': html.length })
+        return res.end(html)
+      } catch { return json(res, 404, { error: 'web page not found' }) }
+    }
 
     if (!checkAuth(req)) return auth.challenge(res)
     if (u.pathname === '/sources') return json(res, 200, { sources: registry.list() })

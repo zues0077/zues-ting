@@ -28,6 +28,10 @@
 
 设置环境变量 `API_TOKEN` 后，所有接口需带 `Authorization: Bearer <token>`；本地开发留空则不校验。
 
+## Web 管理页
+
+浏览器打开 `http://<网关地址>:9528/` 即可看到品牌封面页：服务状态、已加载插件卡片、接口速查。`/healthz` 免认证供探针；页面内插件详情走 Basic Auth（浏览器会弹密码框）。
+
 ## 账号密码认证（推荐）
 
 设置 `ADMIN_USER` + `ADMIN_PASS_HASH` 后，除 `/healthz` 外的所有接口启用 HTTP Basic Auth：
@@ -87,6 +91,7 @@ node test/selftest.js         # 三接口自测（需改脚本里的 NODE/PORT�
 ## 状态
 
 - [x] 宿主核心 + 懒人插件（免登录三段 API，2026-12-15 实测：搜索/320集章节/m4a直链全通）
+- [x] Web 管理页/封面主题（品牌 Hero + 插件卡片 + 接口速查）
 - [x] 账号密码认证（Basic + scrypt 哈希，healthz 免认证）
 - [ ] 番茄插件（fanqie-lite-api + CENC 解密）
 - [ ] 部署到 246

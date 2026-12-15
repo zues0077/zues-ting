@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>zues-ting · 有声书网关</title>
+<style>
+  :root{
+    --bg0:#0b0d1a; --bg1:#141834; --accent:#7c5cff; --accent2:#22d3ee;
+    --gold:#f5c451; --card:rgba(255,255,255,.055); --line:rgba(255,255,255,.09);
+    --txt:#e8eaf6; --sub:#9aa3c7;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    background:radial-gradient(1200px 600px at 15% -10%,#2a1e5c 0%,transparent 55%),
+               radial-gradient(1000px 600px at 110% 10%,#0d3b52 0%,transparent 50%),
+               linear-gradient(160deg,var(--bg0),var(--bg1));
+    color:var(--txt);min-height:100vh;overflow-x:hidden;
+  }
+  .wrap{max-width:1040px;margin:0 auto;padding:0 22px}
+  /* ---------- 封面 Hero ---------- */
+  header{padding:54px 0 30px}
+  .hero{display:flex;align-items:center;gap:30px;flex-wrap:wrap}
+  .logo{
+    width:118px;height:118px;border-radius:26px;flex:none;position:relative;
+    background:linear-gradient(145deg,#7c5cff,#22d3ee);
+    box-shadow:0 18px 50px rgba(124,92,255,.45),inset 0 1px 0 rgba(255,255,255,.4);
+    display:grid;place-items:center;overflow:hidden;
+  }
+  .logo::after{
+    content:"";position:absolute;width:70px;height:70px;border-radius:50%;
+    border:2px solid rgba(255,255,255,.55);border-top-color:transparent;border-right-color:transparent;
+    animation:spin 6s linear infinite;
+  }
+  .logo .disc{
+    width:44px;height:44px;border-radius:50%;
+    background:radial-gradient(circle at 35% 35%,#fff,var(--gold) 45%,#b8862f);
+    box-shadow:0 4px 14px rgba(0,0,0,.35);position:relative;z-index:2;
+  }
+  .logo .disc::after{content:"";position:absolute;inset:38%;border-radius:50%;background:var(--bg0)}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .brand h1{font-size:40px;letter-spacing:.5px;line-height:1.1}
+  .brand h1 span{background:linear-gradient(90deg,var(--accent2),var(--accent),var(--gold));-webkit-background-clip:text;background-clip:text;color:transparent}
+  .brand p{color:var(--sub);margin-top:9px;font-size:15px}
+  .badge{display:inline-flex;align-items:center;gap:7px;margin-top:14px;padding:6px 13px;border-radius:99px;
+    background:var(--card);border:1px solid var(--line);font-size:12.5px;color:var(--sub)}
+  .dot{width:8px;height:8px;border-radius:50%;background:#34d399;box-shadow:0 0 10px #34d399}
+  .dot.off{background:#fb7185;box-shadow:0 0 10px #fb7185}
+  /* ---------- 状态条 ---------- */
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:14px;margin:10px 0 34px}
+  .stat{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px 20px;backdrop-filter:blur(10px)}
+  .stat .k{font-size:12px;color:var(--sub);letter-spacing:.5px}
+  .stat .v{font-size:26px;font-weight:700;margin-top:6px}
+  .stat .v small{font-size:13px;color:var(--sub);font-weight:400}
+  /* ---------- 卡片区 ---------- */
+  h2{font-size:17px;margin:0 0 14px;display:flex;align-items:center;gap:9px}
+  h2::before{content:"";width:4px;height:17px;border-radius:3px;background:linear-gradient(var(--accent),var(--accent2))}
+  section{margin-bottom:34px}
+  .plugins{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px}
+  .plugin{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px 20px;
+    backdrop-filter:blur(10px);transition:.25s;position:relative;overflow:hidden}
+  .plugin:hover{transform:translateY(-3px);border-color:rgba(124,92,255,.5);box-shadow:0 12px 30px rgba(0,0,0,.3)}
+  .plugin .nm{font-size:16px;font-weight:650;display:flex;align-items:center;gap:9px}
+  .plugin .ic{width:26px;height:26px;border-radius:8px;display:grid;place-items:center;font-size:14px;
+    background:linear-gradient(145deg,rgba(124,92,255,.35),rgba(34,211,238,.25))}
+  .plugin .mt{color:var(--sub);font-size:12px;margin-top:9px}
+  .caps{display:flex;gap:6px;margin-top:12px;flex-wrap:wrap}
+  .cap{font-size:11px;padding:3px 9px;border-radius:99px;background:rgba(34,211,238,.12);
+    color:var(--accent2);border:1px solid rgba(34,211,238,.2)}
+  /* ---------- 接口表 ---------- */
+  .api{background:var(--card);border:1px solid var(--line);border-radius:16px;overflow:hidden;backdrop-filter:blur(10px)}
+  .api .row{display:grid;grid-template-columns:64px 1fr;gap:16px;padding:13px 18px;border-bottom:1px solid var(--line);align-items:start}
+  .api .row:last-child{border-bottom:none}
+  .api .m{font-size:11px;font-weight:700;color:#0b0d1a;background:var(--accent2);border-radius:6px;
+    padding:3px 0;text-align:center}
+  .api .p{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;color:var(--gold)}
+  .api .d{color:var(--sub);font-size:12.5px;margin-top:4px}
+  footer{color:var(--sub);font-size:12px;text-align:center;padding:10px 0 40px;border-top:1px solid var(--line);padding-top:20px}
+  .warn{color:var(--gold)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="hero">
+      <div class="logo"><div class="disc"></div></div>
+      <div class="brand">
+        <h1>zues-<span>ting</span></h1>
+        <p>插件化有声书网关 · 让 lxserver 连接一切声音</p>
+        <div class="badge"><span class="dot" id="statusDot"></span><span id="statusText">正在连接服务…</span></div>
+      </div>
+    </div>
+  </header>
+
+  <div class="stats">
+    <div class="stat"><div class="k">服务状态</div><div class="v" id="sStatus">—</div></div>
+    <div class="stat"><div class="k">已加载插件</div><div class="v" id="sPlugins">—</div></div>
+    <div class="stat"><div class="k">网关版本</div><div class="v">0.1 <small>/ beta</small></div></div>
+    <div class="stat"><div class="k">接口协议</div><div class="v">REST <small>/ Basic Auth</small></div></div>
+  </div>
+
+  <section>
+    <h2>在线书源插件</h2>
+    <div class="plugins" id="pluginList"><div class="plugin"><div class="mt">加载中…</div></div></div>
+  </section>
+
+  <section>
+    <h2>接口速查</h2>
+    <div class="api">
+      <div class="row"><div class="m">GET</div><div><div class="p">/healthz</div><div class="d">健康检查，免认证</div></div></div>
+      <div class="row"><div class="m">GET</div><div><div class="p">/sources</div><div class="d">列出已加载的插件及其能力</div></div></div>
+      <div class="row"><div class="m">GET</div><div><div class="p">/search?source=lrts&q=关键词&page=1</div><div class="d">搜索有声书，返回书籍列表</div></div></div>
+      <div class="row"><div class="m">GET</div><div><div class="p">/chapters?book_id=lrts:书ID</div><div class="d">获取章节列表（在线，不入库）</div></div></div>
+      <div class="row"><div class="m">GET</div><div><div class="p">/audio?chapter_id=章节ID&redirect=1</div><div class="d">获取音频直链 / 302 跳转</div></div></div>
+    </div>
+  </section>
+
+  <footer>
+    zues-ting · 个人自托管自用 <span class="warn">· 音源来自非官方接口，可能随时失效</span>
+  </footer>
+</div>
+
+<script>
+(async function(){
+  const dot=document.getElementById('statusDot'), txt=document.getElementById('statusText');
+  const sStatus=document.getElementById('sStatus'), sPlugins=document.getElementById('sPlugins');
+  const list=document.getElementById('pluginList');
+  try{
+    // healthz 免认证
+    const h=await fetch('/healthz').then(r=>r.json());
+    sStatus.textContent=h.ok?'在线':'异常';
+    sPlugins.textContent=(h.plugins||[]).length;
+    dot.classList.toggle('off',!h.ok);
+    txt.textContent=h.ok?'服务运行中':'服务异常';
+    // sources 需要认证；浏览器若已存 Basic 凭证会自动带上，否则给出提示
+    let plugins=[];
+    const r=await fetch('/sources');
+    if(r.ok){ plugins=(await r.json()).sources||[] }
+    else{
+      list.innerHTML='<div class="plugin"><div class="nm">🔒 需要认证</div><div class="mt">请用网关账号密码登录（Basic Auth）后刷新，即可查看插件详情。</div></div>';
+      return;
+    }
+    const icons={lrts:'📚'};
+    list.innerHTML=plugins.map(p=>`
+      <div class="plugin">
+        <div class="nm"><span class="ic">${icons[p.id]||'🎧'}</span>${p.name}</div>
+        <div class="mt">ID: ${p.id} · v${p.version||'-'}</div>
+        <div class="caps">${(p.capabilities||[]).map(c=>`<span class="cap">${c}</span>`).join('')}</div>
+      </div>`).join('');
+  }catch(e){
+    sStatus.textContent='离线';dot.classList.add('off');txt.textContent='无法连接网关';
+  }
+})();
+</script>
+</body>
+</html>
