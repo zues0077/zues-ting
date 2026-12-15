@@ -3,12 +3,21 @@ import { ref, computed, onBeforeUnmount, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { useBookshelfStore } from '../../stores/bookshelf.js'
 import { usePlayerStore } from '../../stores/player.js'
+import { useCatalogStore } from '../../stores/catalog.js'
 import CoverImage from '../common/CoverImage.vue'
 
 const props = defineProps({ book: { type: Object, required: true } })
 const router = useRouter()
 const shelf = useBookshelfStore()
 const player = usePlayerStore()
+const catalog = useCatalogStore()
+
+// 封面角标：出处（插件显示名，如 番茄听书/懒人听书/蜻蜓FM）
+const sourceId = computed(() => props.book.source || String(props.book.id || '').split(':')[0] || '')
+const sourceName = computed(() => {
+  if (!catalog.sources.length) catalog.loadSources().catch(() => {})
+  return catalog.sources.find(s => s.id === sourceId.value)?.name || ''
+})
 
 function open() {
   if (suppressClick) { suppressClick = false; return }
@@ -124,6 +133,7 @@ async function saveTags() {
       <button v-if="inShelf" class="more" title="更多" @click="openMenu">⋯</button>
       <span class="badge" v-if="pct() > 0">已听 {{ pct() }}%</span>
       <span class="badge" v-else-if="book.chaptersCount">{{ book.chaptersCount }} 集</span>
+      <span class="src-badge" v-if="sourceName">{{ sourceName }}</span>
     </div>
     <div class="title">{{ book.title }}</div>
     <div class="meta">{{ book.narrator || book.author || '佚名' }}</div>
@@ -159,6 +169,12 @@ async function saveTags() {
   border: none; font-size: 16px; line-height: 1;
 }
 .book-card .more:hover { color: var(--accent); }
+.book-card .src-badge {
+  position: absolute; left: 8px; bottom: 8px; background: rgba(45,35,90,.72);
+  color: #e6e2ff; font-size: 11px; padding: 3px 8px; border-radius: 999px;
+  backdrop-filter: blur(4px); pointer-events: none; max-width: calc(100% - 16px);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .card-menu {
   position: absolute; right: 0; top: 42px; z-index: 20; width: max-content; max-width: 240px;
   background: var(--card); border: 1px solid var(--border); border-radius: 10px;

@@ -12,6 +12,7 @@ import * as api from './api.js'
 import * as pluginApi from './plugin-api.js'
 import * as accounts from './accounts.js'
 import * as usersApi from './users-api.js'
+import { handleCover } from './cover.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
@@ -189,6 +190,12 @@ const server = http.createServer(async (req, res) => {
       return handleAudioStream(req, res, q)
     }
 
+    // 封面代理（免登录，白名单域名 + 只允许 GET）：/cover?u=<第三方封面URL>；HEIC 转 JPEG 并缓存
+    if (u.pathname === '/cover') {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, { error: 'method not allowed' })
+      return handleCover(req, res, q.get('u') || '')
+    }
+
     // 业务 API（书架/进度/设置 + 插件管理）需认证
     // 多账号：认证后解析出身份，在 withUser(uid) 上下文里执行业务读写（数据目录隔离）
     const ident = await identify(req)
@@ -234,8 +241,8 @@ const server = http.createServer(async (req, res) => {
         if (!rec) return json(res, 404, { error: '未知 source: ' + source })
         try {
           const result = await rec.impl.search(keyword, page, rec.host)
-          // 给每本书的 id 加 source 前缀，保证跨源唯一
-          const books = (result.books || []).map(b => ({ ...b, id: `${source}:${b.id}` }))
+          // 给每本书的 id 加 source 前缀，保证跨源唯一；并带上 source 字段（书架按源/角标展示用）
+          const books = (result.books || []).map(b => ({ ...b, id: `${source}:${b.id}`, source }))
           return json(res, 200, { books, total: result.total ?? books.length, source, page })
         } catch (e) {
           return json(res, 502, { error: e.message, source })

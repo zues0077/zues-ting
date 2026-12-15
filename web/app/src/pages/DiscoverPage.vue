@@ -3,6 +3,7 @@ import { ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useCatalogStore } from '../stores/catalog.js'
 import { useBookshelfStore } from '../stores/bookshelf.js'
+import { load as loadPersist, save as savePersist } from '../composables/usePersist.js'
 import BookCard from '../components/book/BookCard.vue'
 
 const router = useRouter()
@@ -14,25 +15,49 @@ const loading = ref(false)
 const tabs = ref([{ key: 'hot', label: '热门推荐' }, { key: 'shelf', label: '我的书架' }])
 const active = ref('hot')
 
+const HOT_CACHE_KEY = 'zt_hot_cache_v2'
+const HOT_TTL = 30 * 60 * 1000
+const PER_SOURCE = 2 // 每个平台从每个热词里取几本，交替混排（不按平台分块）
+
 onMounted(async () => {
   await catalog.loadSources()
   shelf.load().catch(() => {})
   loadHot()
 })
 
+function readHotCache() {
+  const o = loadPersist(HOT_CACHE_KEY, null)
+  if (o && Date.now() - o.at < HOT_TTL && o.results && Object.keys(o.results).length) return o
+  return null
+}
+
 async function loadHot() {
+  const hit = readHotCache()
+  if (hit) { results.value = hit.results; return }
   loading.value = true
   const out = {}
-  for (const w of catalog.hotWords.slice(0, 4)) {
-    for (const s of catalog.sources) {
-      try {
-        const r = await catalog.search(s.id, w, 1)
-        if (r.books.length) { out[w] = { source: s.id, books: r.books.slice(0, 6) }; break }
-      } catch {}
+  const words = catalog.hotWords.slice(0, 4)
+  for (const w of words) {
+    // 各平台并行搜；某平台失败/风控不影响其它平台
+    const settled = await Promise.all(catalog.sources.map(s =>
+      catalog.search(s.id, w, 1).then(r => ({ id: s.id, books: (r.books || []).slice(0, PER_SOURCE) })).catch(() => ({ id: s.id, books: [] }))
+    ))
+    // 按平台轮流各取一本，再各取第二本（混排分散来源，不按平台分块）
+    const books = []
+    const seen = new Set()
+    for (let round = 0; round < PER_SOURCE; round++) {
+      for (const { id, books: list } of settled) {
+        const b = list[round]
+        if (!b || seen.has(b.id)) continue
+        seen.add(b.id)
+        books.push({ ...b, source: b.source || id })
+      }
     }
+    if (books.length) out[w] = { source: '', books }
   }
   results.value = out
   loading.value = false
+  savePersist(HOT_CACHE_KEY, { at: Date.now(), results: out })
 }
 
 function goSearch() {
@@ -60,7 +85,7 @@ function goSearch() {
         <div v-for="i in 12" :key="i" class="skeleton"></div>
       </div>
       <div v-for="(v, word) in results" :key="word" style="margin-bottom:32px">
-        <div class="section-title"><h2>{{ word }}</h2><span class="sub">{{ v.source }}</span></div>
+        <div class="section-title"><h2>{{ word }}</h2><span class="sub">{{ v.books.length }} 本</span></div>
         <div class="grid"><BookCard v-for="b in v.books" :key="b.id" :book="b" /></div>
       </div>
       <div v-if="!loading && !Object.keys(results).length" class="state">暂无推荐，试试搜索</div>

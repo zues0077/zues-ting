@@ -1,12 +1,24 @@
 <script setup>
-import { ref, watch } from 'vue'
+import { ref, computed, watch } from 'vue'
 const props = defineProps({ src: { type: String, default: '' }, alt: { type: String, default: '' } })
 const failed = ref(false)
 watch(() => props.src, () => { failed.value = false })
+
+// 第三方封面走网关 /cover 代理：统一转成浏览器能显示的 JPEG（番茄封面是 HEIC，Chrome 不解码）
+// 只代理白名单域名（与 src/cover.js 一致），其它地址原样直连
+const COVER_HOSTS = /(^|\.)(fqnovelpic\.com|qtfm\.cn|lrts\.me)$/i
+const url = computed(() => {
+  const s = props.src || ''
+  if (!/^https?:\/\//i.test(s)) return s
+  try {
+    if (COVER_HOSTS.test(new URL(s).hostname)) return '/cover?u=' + encodeURIComponent(s)
+  } catch {}
+  return s
+})
 </script>
 
 <template>
-  <img v-if="src && !failed" :src="src" :alt="alt" loading="lazy" referrerpolicy="no-referrer" @error="failed = true" />
+  <img v-if="url && !failed" :src="url" :alt="alt" loading="lazy" referrerpolicy="no-referrer" @error="failed = true" />
   <div v-else class="cover-fallback" aria-hidden="true">♪</div>
 </template>
 
