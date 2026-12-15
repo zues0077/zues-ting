@@ -23,6 +23,38 @@ function getClient(host) {
   return client
 }
 
+// 番茄风控识别：旧设备/出口被限时上游回 HTTP 200 + 空响应体（非 JSON），或 code 类错误。
+// 处置：丢弃旧 device.json（改名留档）→ 新建设备身份重新注册 → 重试一次（对应 246 实测旧设备被限、新设备立刻可用）。
+function isDeviceBlockedError(e) {
+  const msg = String(e?.message || '')
+  if (/响应不是 JSON|返回非 JSON/.test(msg)) return true
+  if (Number(e?.status) === 200 && !String(e?.body || '').trim()) return true
+  return false
+}
+let rotateChain = null
+function rotateDevice(host) {
+  if (!rotateChain) {
+    rotateChain = (async () => {
+      const profilePath = path.join(CACHE_DIR, 'device.json')
+      try { if (fs.existsSync(profilePath)) fs.renameSync(profilePath, profilePath + '.blocked-' + Date.now()) } catch {}
+      client = null
+      return getClient(host)
+    })().finally(() => { rotateChain = null })
+  }
+  return rotateChain
+}
+async function withClient(host, fn) {
+  let c = getClient(host)
+  try {
+    return await fn(c)
+  } catch (e) {
+    if (!isDeviceBlockedError(e)) throw e
+    console.warn('[fanqie] 设备疑似被风控（空响应/非JSON），换新设备身份重试:', String(e?.message || '').slice(0, 120))
+    c = await rotateDevice(host)
+    return fn(c)
+  }
+}
+
 function ensureCacheDir() {
   try { fs.mkdirSync(CACHE_DIR, { recursive: true }) } catch {}
 }
@@ -219,11 +251,10 @@ function pickUrl(v) {
 }
 
 async function fetchPlayinfo(bookId, itemId, host, tone = '0') {
-  const c = getClient(host)
-  const data = await c.get(PLAYINFO, [
+  const data = await withClient(host, (c) => c.get(PLAYINFO, [
     ['book_id', String(bookId)], ['item_ids', String(itemId)], ['tone_id', String(tone)],
     ['req_type', '0'], ['is_local_book', 'false'],
-  ])
+  ]))
   const rows = Array.isArray(data) ? data : data?.video_model_datas
   if (!Array.isArray(rows) || !rows.length) throw new Error('番茄未返回音频信息（可能无官方朗读）')
   const model = typeof rows[0].video_model === 'string' ? JSON.parse(rows[0].video_model) : rows[0].video_model
@@ -250,8 +281,7 @@ async function downloadCdn(url, host) {
 
 // ---- 插件三接口 ----
 export async function search(keyword, page, host) {
-  const c = getClient(host)
-  const r = await c.search(keyword, { tab: 2 /* 听书 */, offset: (Math.max(1, Number(page) || 1) - 1) * 10, count: 10 })
+  const r = await withClient(host, (c) => c.search(keyword, { tab: 2 /* 听书 */, offset: (Math.max(1, Number(page) || 1) - 1) * 10, count: 10 }))
   const books = (r.books || []).map(b => ({
     id: safeId(b.bookId),
     title: b.title || b.bookName || '',
@@ -265,9 +295,8 @@ export async function search(keyword, page, host) {
 }
 
 export async function chapters(bookId, host) {
-  const c = getClient(host)
   const id = String(bookId)
-  const cat = await c.catalog(id)
+  const cat = await withClient(host, (c) => c.catalog(id))
   const list = (cat.chapters || []).map((ch, i) => ({
     // 复合章节 id：itemId|bookId|index —— audio() 无状态解析
     id: `${ch.itemId}|${id}|${ch.index ?? i}`,
