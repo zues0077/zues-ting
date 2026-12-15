@@ -28,6 +28,28 @@
 
 设置环境变量 `API_TOKEN` 后，所有接口需带 `Authorization: Bearer <token>`；本地开发留空则不校验。
 
+## 账号密码认证（推荐）
+
+设置 `ADMIN_USER` + `ADMIN_PASS_HASH` 后，除 `/healthz` 外的所有接口启用 HTTP Basic Auth：
+
+```bash
+# 1. 生成密码哈希（明文不落仓库）
+node tools/hashpass.js '你的密码'
+# 输出: scrypt$salt$hex
+
+# 2. 启动时传入
+set ADMIN_USER=admin
+set ADMIN_PASS_HASH=scrypt$xxxx$yyyy
+node src/server.js
+
+# 3. 调用时带 Basic Auth
+curl -u admin:你的密码 http://127.0.0.1:9528/sources
+```
+
+- 密码只存 scrypt 哈希，仓库/配置里无明文；`timingSafeEqual` 防时序攻击。
+- `/healthz` 免认证，供容器 healthcheck。
+- Bearer token（`API_TOKEN`）与 Basic 可并存，任一通过即可。
+
 ## 插件格式
 
 每个插件是 `plugins/<id>/` 下的 `manifest.json` + `index.js`（ESM）：
@@ -65,8 +87,9 @@ node test/selftest.js         # 三接口自测（需改脚本里的 NODE/PORT�
 ## 状态
 
 - [x] 宿主核心 + 懒人插件（免登录三段 API，2026-12-15 实测：搜索/320集章节/m4a直链全通）
+- [x] 账号密码认证（Basic + scrypt 哈希，healthz 免认证）
 - [ ] 番茄插件（fanqie-lite-api + CENC 解密）
-- [ ] Docker 化 + 部署到 246
+- [ ] 部署到 246
 - [ ] lxserver gateway adapter
 
 > 本项目仅供个人自托管自用。音源来自各平台非官方接口，随时可能失效。

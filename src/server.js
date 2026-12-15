@@ -3,13 +3,15 @@ import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { PluginRegistry } from './registry.js'
+import { makeAuth } from './auth.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
 const PORT = Number(process.env.PORT || 9528)
 const HOST = process.env.HOST || '0.0.0.0'
-// 网关对外 token（lxserver 连接时带 Bearer）；未设置则不校验（本地开发用）
+// 网关对外 token：设了则额外允许 Bearer 校验（与 Basic 二选一即可）
 const API_TOKEN = process.env.API_TOKEN || ''
+const auth = makeAuth()
 
 const registry = new PluginRegistry(path.join(ROOT, 'plugins'))
 
@@ -25,9 +27,11 @@ function parseQuery(req) {
 }
 
 function checkAuth(req) {
-  if (!API_TOKEN) return true
-  const h = req.headers.authorization || ''
-  return h === 'Bearer ' + API_TOKEN
+  const a = auth.check(req)
+  if (a.ok) return true
+  // 兼容Bearer token方式
+  if (API_TOKEN && (req.headers.authorization || '') === 'Bearer ' + API_TOKEN) return true
+  return false
 }
 
 // 稳定 ID 前缀：source:opaqueId。拆分时按第一个冒号
@@ -66,11 +70,13 @@ async function handleAudio(req, res, q) {
 
 const server = http.createServer(async (req, res) => {
   try {
-    if (!checkAuth(req)) return json(res, 401, { error: 'unauthorized' })
     const u = new URL(req.url, 'http://localhost')
     const q = u.searchParams
 
+    // 健康检查免认证，供容器 healthcheck / 探针使用
     if (u.pathname === '/healthz') return json(res, 200, { ok: true, plugins: registry.list().map(p => p.id) })
+
+    if (!checkAuth(req)) return auth.challenge(res)
     if (u.pathname === '/sources') return json(res, 200, { sources: registry.list() })
 
     if (u.pathname === '/search') {
