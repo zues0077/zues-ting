@@ -4,7 +4,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { PluginRegistry } from './registry.js'
 import { makeAuth } from './auth.js'
-import fs from 'node:fs'
+import * as store from './store.js'
+import * as api from './api.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
@@ -77,13 +78,15 @@ const server = http.createServer(async (req, res) => {
     // 健康检查免认证，供容器 healthcheck / 探针使用
     if (u.pathname === '/healthz') return json(res, 200, { ok: true, plugins: registry.list().map(p => p.id) })
 
-    // Web 管理页封面（免认证，页面内的 /sources 请求自行走 Basic Auth）
-    if (u.pathname === '/' || u.pathname === '/index.html') {
-      try {
-        const html = await fs.promises.readFile(path.join(ROOT, 'web', 'index.html'))
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': html.length })
-        return res.end(html)
-      } catch { return json(res, 404, { error: 'web page not found' }) }
+    // 静态资源 / SPA fallback（免认证，登录页可见）；已知接口由 serveStatic 内部跳过
+    const handled = await api.serveStatic(req, res, u.pathname)
+    if (handled) return
+
+    // 业务 API（书架/进度/设置）需认证
+    if (u.pathname.startsWith('/api/')) {
+      if (!checkAuth(req)) return auth.challenge(res)
+      await api.handleApi(req.method, u.pathname, q, req, res)
+      return
     }
 
     if (!checkAuth(req)) return auth.challenge(res)
@@ -129,8 +132,10 @@ const server = http.createServer(async (req, res) => {
   }
 })
 
+await store.init()
 await registry.loadAll()
 server.listen(PORT, HOST, () => {
   console.log(`[gateway] listening on http://${HOST}:${PORT}`)
   console.log('[gateway] plugins:', registry.list().map(p => p.id).join(', ') || '(none)')
+  console.log('[gateway] data dir:', store.paths.DATA_DIR)
 })

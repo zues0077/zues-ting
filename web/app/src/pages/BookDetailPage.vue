@@ -1,0 +1,126 @@
+<script setup>
+import { ref, computed, onMounted, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { useCatalogStore } from '../stores/catalog.js'
+import { useBookshelfStore } from '../stores/bookshelf.js'
+import { usePlayerStore } from '../stores/player.js'
+import { formatTime } from '../utils/id.js'
+import CoverImage from '../components/common/CoverImage.vue'
+
+const route = useRoute()
+const catalog = useCatalogStore()
+const shelf = useBookshelfStore()
+const player = usePlayerStore()
+
+const bookId = computed(() => route.params.id)
+const book = ref(null)
+const chapters = ref([])
+const total = ref(0)
+const loading = ref(true)
+const error = ref('')
+const visible = ref(60)
+const order = ref('asc')
+
+async function load() {
+  loading.value = true
+  error.value = ''
+  // 先从书架/搜索缓存找书信息
+  book.value = shelf.byId(bookId.value) || findInCache()
+  try {
+    const c = await catalog.loadChapters(bookId.value)
+    chapters.value = c.list.slice()
+    if (c.order === 'desc') chapters.value.reverse()
+    order.value = c.order
+    total.value = c.total
+  } catch (e) { error.value = e.message }
+  loading.value = false
+}
+
+function findInCache() {
+  for (const k of Object.keys(catalog.searchCache)) {
+    const b = catalog.searchCache[k].books.find(x => x.id === bookId.value)
+    if (b) return b
+  }
+  return null
+}
+
+onMounted(async () => {
+  if (!shelf.loaded) await shelf.load().catch(() => {})
+  await load()
+})
+watch(bookId, load)
+
+function toggleOrder() {
+  order.value = order.value === 'asc' ? 'desc' : 'asc'
+  chapters.value.reverse()
+  catalog.setOrder(bookId.value, order.value)
+}
+
+async function playChapter(ch) {
+  try { await player.play(ch.id, bookId.value, chapters.value) }
+  catch (e) { error.value = e.message }
+}
+
+async function addShelf() {
+  if (!book.value) return
+  if (shelf.byId(bookId.value)) await shelf.toggleFavorite(bookId.value)
+  else await shelf.add({ ...book.value, id: bookId.value })
+}
+
+const inShelf = computed(() => !!shelf.byId(bookId.value))
+const pctOf = (ch) => {
+  const p = player.progress[ch.id]
+  return p && p.duration ? Math.round(p.position / p.duration * 100) : 0
+}
+</script>
+
+<template>
+  <div class="page container">
+    <div v-if="loading" class="state"><span class="spin">◌</span> 加载章节中（音源较多时可能要几秒）…</div>
+    <div v-else-if="error && !chapters.length" class="state" style="color:var(--red)">{{ error }}</div>
+    <template v-else>
+      <div class="detail-head">
+        <CoverImage class="detail-cover" :src="book?.cover" :alt="book?.title" />
+        <div class="detail-info">
+          <h1>{{ book?.title || '未命名书籍' }}</h1>
+          <div class="muted" style="font-size:13px">
+            {{ book?.narrator ? '演播：' + book.narrator : '' }}
+            {{ book?.author ? '　作者：' + book.author : '' }}
+            {{ total ? '　共 ' + total + ' 集' : '' }}
+          </div>
+          <p class="desc">{{ book?.description || '暂无简介' }}</p>
+          <div class="detail-actions">
+            <button class="btn primary" v-if="chapters.length" @click="playChapter(chapters.find(c=>!pctOf(c)) || chapters[0])">
+              {{ pctOf(chapters.find(c=>!pctOf(c)) || chapters[0]) ? '继续播放' : '开始播放' }}
+            </button>
+            <button class="btn" @click="addShelf">{{ inShelf ? '已在书架' : '+ 加入书架' }}</button>
+          </div>
+          <div v-if="error" style="color:var(--red);font-size:12px;margin-top:10px">{{ error }}</div>
+        </div>
+      </div>
+
+      <div class="chapter-toolbar">
+        <h2 style="font-size:18px;margin:0">节目目录</h2>
+        <button class="chip" @click="toggleOrder">{{ order==='asc' ? '正序 ↑' : '倒序 ↓' }}</button>
+        <span class="sub muted">共 {{ chapters.length }} 集</span>
+      </div>
+      <div class="chapter-list">
+        <div v-for="ch in chapters.slice(0, visible)" :key="ch.id"
+          class="chapter-row" :class="{current: ch.id===player.currentChapterId}" @click="playChapter(ch)">
+          <span class="num">{{ ch.section || '' }}</span>
+          <span class="nm">{{ ch.title }}</span>
+          <span class="pct" v-if="pctOf(ch) > 0">{{ pctOf(ch) }}%</span>
+          <span class="dur" v-if="ch.duration">{{ formatTime(ch.duration) }}</span>
+          <span class="dur" v-if="ch.id===player.currentChapterId && player.playing" style="color:var(--accent)">♪</span>
+        </div>
+      </div>
+      <div style="text-align:center;margin-top:20px" v-if="visible < chapters.length">
+        <button class="btn" @click="visible += 60">加载更多（还有 {{ chapters.length - visible }} 集）</button>
+      </div>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.detail-cover { max-width: 180px; }
+</style>

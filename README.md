@@ -28,9 +28,31 @@
 
 设置环境变量 `API_TOKEN` 后，所有接口需带 `Authorization: Bearer <token>`；本地开发留空则不校验。
 
-## Web 管理页
+## 在线听书网站（Vue 3）
 
-浏览器打开 `http://<网关地址>:9528/` 即可看到品牌封面页：服务状态、已加载插件卡片、接口速查。`/healthz` 免认证供探针；页面内插件详情走 Basic Auth（浏览器会弹密码框）。
+`http://<网关地址>:9528/` 是完整可用的在线听书站（不是静态封面页）：发现 / 搜索 `/find` / 书籍详情+章节目录 / 在线播放器（倍速、±15s、拖动、睡眠定时、断点续播）/ 书架（收藏、筛选、进度角标）。前端由后端同源托管，无需单独 nginx。
+
+- 书架 / 进度 / 播放偏好存服务端 `data/users/default/*.json`（原子写 + 串行锁，重启不丢）。
+- 音频直连 CDN 播放（不加 crossorigin），临近签名过期自动重新取链。
+- 自建登录页，凭证存 sessionStorage；`/healthz` 免认证。
+
+前端工程在 `web/app/`（Vue3 + Vite + vue-router + Pinia），产物 `web/app/dist`，Docker 构建时自动编译。
+
+## 业务接口（书架/进度/设置）
+
+均需认证，统一返回 JSON；路径 `/api/*`，未知路径返回 JSON 404（不会被 SPA fallback 吞）。
+
+| 接口 | 方法 | 说明 |
+|---|---|---|
+| `/api/bookshelf` | GET | 书架列表，支持 `favorite=1`、`source`、`q`、`tag`、`sort`、`limit`、`offset` |
+| `/api/bookshelf` | POST | 加书（幂等，已存在则更新） |
+| `/api/bookshelf/:id` | PATCH | 改收藏/标签/进度角标 |
+| `/api/bookshelf?id=` | DELETE | 移出书架 |
+| `/api/progress/continue` | GET | 最近播放（未听完） |
+| `/api/progress/:bookId` | GET | 单本进度明细 |
+| `/api/progress` | PUT | 上报进度 `{bookId,chapterId,positionMs,durationMs}` |
+| `/api/progress?bookId=` | DELETE | 删除进度 |
+| `/api/settings` | GET/PUT | 播放/界面/网络偏好（PUT 部分合并） |
 
 ## 账号密码认证（推荐）
 
@@ -84,17 +106,39 @@ export async function audio(chapterId, host) { return { url, headers?, expiresAt
 node src/server.js            # 默认 0.0.0.0:9528
 PORT=9599 node src/server.js  # 指定端口
 node test/selftest.js         # 三接口自测（需改脚本里的 NODE/PORT）
+node test/store_test.js       # 存储层并发写测试
+node test/api_test.js         # 新接口 + 静态托管集成测试
 ```
 
-依赖：Node >= 20（本机用 v24.23.0），零 npm 依赖。
+前端开发（另开终端，代理到 9599）：
+```bash
+cd web/app
+npm install
+npm run dev        # http://127.0.0.1:5173
+npm run build      # 产物 web/app/dist
+```
+
+依赖：Node >= 20（本机用 v24.23.0）。后端零 npm 依赖；前端依赖在 `web/app/`（vue/router/pinia/vite）。
+
+## Docker 部署
+
+多阶段构建：容器内自动 `npm ci` + `npm run build` 编译前端，运行时镜像只带 `src/` + `plugins/` + `web/app/dist`，非 root（uid 10001）运行，data 卷持久化。
+
+```bash
+docker build -t zues-ting:0.2.0 .
+docker run -d --name zues-ting --restart unless-stopped -p 17960:9528 \
+  -e ADMIN_USER=admin -e ADMIN_PASS_HASH='scrypt$...' \
+  -v /vol1/1000/docker/zues-ting/data:/app/data zues-ting:0.2.0
+```
 
 ## 状态
 
 - [x] 宿主核心 + 懒人插件（免登录三段 API，2026-12-15 实测：搜索/320集章节/m4a直链全通）
-- [x] Web 管理页/封面主题（品牌 Hero + 插件卡片 + 接口速查）
+- [x] 在线听书网站（Vue3：发现/搜索/详情/播放器/书架，浏览器实测闭环全通）
+- [x] 服务端存储（书架/进度/设置，原子写+串行锁）
 - [x] 账号密码认证（Basic + scrypt 哈希，healthz 免认证）
+- [x] lxserver gateway adapter（17957 全链路通）
+- [ ] 插件管理控制台（有效性检测/GitHub 更新/启停/配置/日志 — 二期）
 - [ ] 番茄插件（fanqie-lite-api + CENC 解密）
-- [ ] 部署到 246
-- [ ] lxserver gateway adapter
 
 > 本项目仅供个人自托管自用。音源来自各平台非官方接口，随时可能失效。
