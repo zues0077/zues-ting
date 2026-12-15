@@ -1,0 +1,14 @@
+{
+  "id": "lrts",
+  "name": "懒人听书",
+  "version": "1.0.0",
+  "capabilities": ["search", "chapters", "audio"],
+  "permissions": {
+    "network": [
+      "shapi.lanrentingshu.com",
+      "m.lrts.me",
+      "bookpic.lrts.me",
+      "vb.stream.tencentmusic.com"
+    ]
+  }
+}
