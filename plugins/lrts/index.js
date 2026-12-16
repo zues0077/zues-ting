@@ -57,6 +57,11 @@ export async function chapters(bookId, host) {
       throw new Error('章节失败: ' + (data.msg || data.apiStatus))
     }
     if (!data || data.apiStatus !== 0) throw new Error('章节请求持续被验证拦截(483): page=' + page)
+    // 上游业务状态在 status 字段：0 正常、1 资源已下线（msg 带「资源已下线」）、2 收费未购买。
+    // 只判 apiStatus 会把「已下线」当成成功返回空目录，上游 200 但 0 集，前端像卡死一样——必须抛错。
+    if (Number(data.status) !== 0) {
+      throw new Error(`懒人章节不可用(status=${data.status}${data.msg ? ' ' + data.msg : ''}): book=${bookId}`)
+    }
     // 注意：list/sections 在响应顶层，data 为 null
     const list = data.list || []
     total = Number(data.sections || total)
@@ -84,6 +89,9 @@ export async function chapters(bookId, host) {
   if (total && uniq.length < total - 2) {
     throw new Error(`章节对账失败: 取到 ${uniq.length}/${total}，可能被限流`)
   }
+  // 空目录一律当失败：正常书至少 1 集，0 集说明书已下线/下架，返回空只会让前端显示「暂无章节」
+  // 且 lxserver 不缓存空结果，用户每次点开都要重等一遍上游。
+  if (!uniq.length) throw new Error(`懒人该书没有可播放的章节（可能已下线）: book=${bookId}`)
   return { chapters: uniq, total: total || uniq.length }
 }
 
@@ -96,7 +104,11 @@ export async function audio(chapterId, host) {
   const url = `${PLAY_API}?entityId=${encodeURIComponent(bookId)}&entityType=3&opType=1&sections=[${section}]&type=0&id=${encodeURIComponent(bookId)}&section=${section}`
   const txt = await host.getText(url, { headers: M_HEADER, retries: 3 })
   const data = bigIntSafeParse(txt, ['id', 'sectionId'])
-  if (data.apiStatus !== 0 || !data.list?.length) throw new Error('取链失败: ' + (data.msg || data.apiStatus))
+  if (data.apiStatus !== 0 || Number(data.status) !== 0 || !data.list?.length) {
+    // status：0 正常、1 资源已下线、2 收费章节未购买（msg 会写明）
+    const detail = data.msg || `status=${data.status}`
+    throw new Error('取链失败: ' + detail)
+  }
   const playUrl = data.list[0].path
   if (!playUrl) throw new Error('取链返回空 path')
   return { url: playUrl, headers: { Referer: 'https://m.lrts.me/' }, expiresAt: Date.now() + 24 * 3600 * 1000 }
