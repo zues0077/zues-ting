@@ -10,14 +10,16 @@ const router = useRouter()
 const catalog = useCatalogStore()
 const shelf = useBookshelfStore()
 const kw = ref('')
-const results = ref({})
+const results = ref([]) // [{key, label, books}]
 const loading = ref(false)
 const tabs = ref([{ key: 'hot', label: '热门推荐' }, { key: 'shelf', label: '我的书架' }])
 const active = ref('hot')
 
-const HOT_CACHE_KEY = 'zt_hot_cache_v2'
+// 分类缓存：30 分钟复用（分类与词包变了改版本号即可失效）
+const HOT_CACHE_KEY = 'zt_hot_cache_v3'
 const HOT_TTL = 30 * 60 * 1000
-const PER_SOURCE = 2 // 每个平台从每个热词里取几本，交替混排（不按平台分块）
+const PER_SOURCE = 2 // 每类每平台取几本，交替混排（不按平台分块）
+const WORDS_PER_CATEGORY = 2 // 每类取前几个搜索词（每个词各平台都搜，合并去重）
 
 onMounted(async () => {
   await catalog.loadSources()
@@ -27,7 +29,7 @@ onMounted(async () => {
 
 function readHotCache() {
   const o = loadPersist(HOT_CACHE_KEY, null)
-  if (o && Date.now() - o.at < HOT_TTL && o.results && Object.keys(o.results).length) return o
+  if (o && Date.now() - o.at < HOT_TTL && Array.isArray(o.results) && o.results.length) return o
   return null
 }
 
@@ -35,27 +37,35 @@ async function loadHot() {
   const hit = readHotCache()
   if (hit) { results.value = hit.results; return }
   loading.value = true
-  const out = {}
-  const words = catalog.hotWords.slice(0, 4)
-  for (const w of words) {
-    // 各平台并行搜；某平台失败/风控不影响其它平台
-    const settled = await Promise.all(catalog.sources.map(s =>
-      catalog.search(s.id, w, 1).then(r => ({ id: s.id, books: (r.books || []).slice(0, PER_SOURCE) })).catch(() => ({ id: s.id, books: [] }))
-    ))
-    // 按平台轮流各取一本，再各取第二本（混排分散来源，不按平台分块）
+  const out = []
+  // 逐分类加载（屏幕上逐步出现），避免 12 类 × N 词 × 3 平台瞬间打出上百请求：
+  // 番茄是串行队列（一眼词 1~2s），并行打只会排队。
+  for (const cat of catalog.categories) {
     const books = []
     const seen = new Set()
-    for (let round = 0; round < PER_SOURCE; round++) {
-      for (const { id, books: list } of settled) {
-        const b = list[round]
-        if (!b || seen.has(b.id)) continue
-        seen.add(b.id)
-        books.push({ ...b, source: b.source || id })
+    // 取该分类的词包（主词优先），一轮后不足 6 本再补下一个词；够 6 本就停
+    for (const w of cat.words.slice(0, WORDS_PER_CATEGORY)) {
+      // 各平台并行搜；某平台失败/风控不影响其它平台
+      const perPlatform = await Promise.all(catalog.sources.map(async (s) => {
+        try {
+          const r = await catalog.search(s.id, w, 1)
+          return { id: s.id, books: (r.books || []).slice(0, PER_SOURCE) }
+        } catch { return { id: s.id, books: [] } }
+      }))
+      // 按平台轮流各取一本，再各取第二本（混排分散来源，不按平台分块）
+      for (let round = 0; round < PER_SOURCE; round++) {
+        for (const { id, books: list } of perPlatform) {
+          const b = list[round]
+          if (!b || seen.has(b.id)) continue
+          seen.add(b.id)
+          books.push({ ...b, source: b.source || id })
+        }
       }
+      if (books.length >= PER_SOURCE * 2) break
     }
-    if (books.length) out[w] = { source: '', books }
+    if (books.length) out.push({ key: cat.key, label: cat.label, books })
+    results.value = out.slice()
   }
-  results.value = out
   loading.value = false
   savePersist(HOT_CACHE_KEY, { at: Date.now(), results: out })
 }
@@ -81,14 +91,15 @@ function goSearch() {
     </div>
 
     <template v-if="active==='hot'">
-      <div v-if="loading && !Object.keys(results).length" class="grid">
+      <div v-if="loading && !results.length" class="grid">
         <div v-for="i in 12" :key="i" class="skeleton"></div>
       </div>
-      <div v-for="(v, word) in results" :key="word" style="margin-bottom:32px">
-        <div class="section-title"><h2>{{ word }}</h2><span class="sub">{{ v.books.length }} 本</span></div>
-        <div class="grid"><BookCard v-for="b in v.books" :key="b.id" :book="b" /></div>
+      <div v-for="cat in results" :key="cat.key" style="margin-bottom:32px">
+        <div class="section-title"><h2>{{ cat.label }}</h2><span class="sub">{{ cat.books.length }} 本</span></div>
+        <div class="grid"><BookCard v-for="b in cat.books" :key="b.id" :book="b" /></div>
       </div>
-      <div v-if="!loading && !Object.keys(results).length" class="state">暂无推荐，试试搜索</div>
+      <div v-if="loading && results.length" class="state">加载更多分类…</div>
+      <div v-if="!loading && !results.length" class="state">暂无推荐，试试搜索</div>
     </template>
 
     <template v-else>
