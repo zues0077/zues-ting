@@ -36,6 +36,31 @@ function parseQuery(req) {
   return u.searchParams
 }
 
+// 搜索结果短缓存：上游（番茄等）对并发敏感且每次 1~2s，推荐页/多用户会重复搜同一关键词。
+// 同 source+关键词+页 10 分钟内只打一次上游；in-flight 去重让同时进来的请求共用一个 Promise（不叠加并发）。
+// 只缓存成功结果，失败不缓存；重启清空（内存，不落盘）。
+const SEARCH_CACHE_TTL_MS = Number(process.env.SEARCH_CACHE_TTL_MS || 10 * 60 * 1000)
+const SEARCH_CACHE_MAX = 500
+const searchCache = new Map() // key -> {at, result}
+const searchInflight = new Map() // key -> Promise<result>
+function normalizeKeyword(k) { return String(k || '').trim().replace(/\s+/g, ' ').toLowerCase() }
+function searchCacheKey(source, keyword, page) { return `${source}|${page}|${normalizeKeyword(keyword)}` }
+function searchCacheGet(key) {
+  const e = searchCache.get(key)
+  if (!e) return null
+  if (Date.now() - e.at > SEARCH_CACHE_TTL_MS) { searchCache.delete(key); return null }
+  // LRU：命中挪到末尾
+  searchCache.delete(key); searchCache.set(key, e)
+  return e.result
+}
+function searchCacheSet(key, result) {
+  searchCache.delete(key); searchCache.set(key, { at: Date.now(), result })
+  while (searchCache.size > SEARCH_CACHE_MAX) {
+    const k = searchCache.keys().next().value
+    searchCache.delete(k)
+  }
+}
+
 // 解析请求身份（多账号）：返回 { ok, enabled, via, user }，user={id,username,role,sources}
 async function identify(req) {
   const r = await auth.check(req)
@@ -239,8 +264,24 @@ const server = http.createServer(async (req, res) => {
         }
         const rec = registry.get(source)
         if (!rec) return json(res, 404, { error: '未知 source: ' + source })
+        const cacheKey = searchCacheKey(source, keyword, page)
+        const cached = searchCacheGet(cacheKey)
+        if (cached) {
+          const books = cached.books.map(b => ({ ...b, id: `${source}:${b.id}`, source }))
+          return json(res, 200, { books, total: cached.total, source, page, cached: true })
+        }
         try {
-          const result = await rec.impl.search(keyword, page, rec.host)
+          let pending = searchInflight.get(cacheKey)
+          if (!pending) {
+            pending = Promise.resolve().then(() => rec.impl.search(keyword, page, rec.host)).then(result => {
+              // 存不带 source 前缀的原始结果，返回时再按当前请求拼前缀（与既有行为一致）
+              const raw = { books: result.books || [], total: result.total ?? (result.books || []).length }
+              searchCacheSet(cacheKey, raw)
+              return raw
+            }).finally(() => searchInflight.delete(cacheKey))
+            searchInflight.set(cacheKey, pending)
+          }
+          const result = await pending
           // 给每本书的 id 加 source 前缀，保证跨源唯一；并带上 source 字段（书架按源/角标展示用）
           const books = (result.books || []).map(b => ({ ...b, id: `${source}:${b.id}`, source }))
           return json(res, 200, { books, total: result.total ?? books.length, source, page })
