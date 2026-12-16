@@ -53,6 +53,13 @@ try {
   const r3 = await search('lrts', '  三体  ') // 关键词归一化（空白）也命中
   check('关键词去空白归一化命中', r3.body.cached === true && r3.body.books.length === n1)
 
+  console.log('\n[1b] 缓存落盘到 DATA_DIR/.search-cache（本地目录）')
+  const cacheDir = path.join(DATA_DIR, '.search-cache')
+  const files = fs.existsSync(cacheDir) ? fs.readdirSync(cacheDir).filter(f => f.endsWith('.json')) : []
+  check('磁盘有缓存 json 文件', files.length >= 1, 'files=' + files.length)
+  const tmpFiles = fs.existsSync(cacheDir) ? fs.readdirSync(cacheDir).filter(f => f.endsWith('.tmp')) : []
+  check('无残留 tmp 文件', tmpFiles.length === 0, tmpFiles.join(','))
+
   console.log('\n[2] 同源不同词 / 不同页不串缓存')
   const r4 = await search('lrts', '西游记')
   check('不同词不命中', !r4.body.cached, JSON.stringify(r4.body).slice(0, 120))
