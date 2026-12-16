@@ -62,6 +62,17 @@ export class PluginRegistry {
     return host
   }
 
+  // 卸载旧插件实例：给插件一个停手的机会（停止重试/定时器/释放句柄），再摘掉引用。
+  // 注意 ESM 模块缓存无法清除，旧实例的闭包仍在内存里 → reload 前必须显式告知它别再用旧状态打上游
+  async shutdownRecord(rec, why) {
+    if (!rec) return
+    try {
+      if (typeof rec.impl?.shutdown === 'function') await rec.impl.shutdown(why)
+    } catch (err) {
+      console.error(`[registry] 插件 ${rec.manifest?.id} shutdown 失败:`, err.message)
+    }
+  }
+
   async loadOne(id, { reload = false } = {}) {
     const dir = path.join(this.pluginsDir, id)
     const manifestPath = path.join(dir, 'manifest.json')
@@ -82,7 +93,10 @@ export class PluginRegistry {
     const host = await this.buildHost(manifest, manifest.id)
     if (typeof impl.init === 'function') await impl.init(host, manifest)
     const rec = { manifest, impl, host }
+    // 新实例就绪后再关闭旧实例，中间不留空窗
+    const prev = this.plugins.get(manifest.id)
     this.plugins.set(manifest.id, rec)
+    if (prev && prev !== rec) await this.shutdownRecord(prev, reload ? 'reload' : 'replace')
     this.known.set(manifest.id, { manifest, enabled: true, error: null })
     console.log(`[registry] ${reload ? '重载' : '已加载'}插件 ${manifest.id} (${manifest.name}) v${manifest.version || '-'}`)
     return rec
@@ -121,7 +135,9 @@ export class PluginRegistry {
     if (enabled) {
       await this.loadOne(id, { reload: this.plugins.has(id) })
     } else {
+      const prev = this.plugins.get(id)
       this.plugins.delete(id)
+      await this.shutdownRecord(prev, 'disable')
       const k = this.known.get(id)
       if (k) k.enabled = false
     }

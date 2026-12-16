@@ -15,75 +15,298 @@ const CACHE_MAX_BYTES = 600 * 1024 * 1024 // 600MB 上限，LRU 淘汰
 const UA_CDN = 'Mozilla/5.0 (Linux; Android 13; 23127PN0CC) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36'
 const PLAYINFO = '/reading/reader/audio/playinfo/'
 
-let client = null
-function getClient(host) {
-  if (client) return client
-  const profilePath = path.join(CACHE_DIR, 'device.json')
-  client = new FanqieClient({ profilePath, timeoutMs: Number(host.config?.timeoutMs) || 20000 })
-  return client
+// ---- 运行时单例（挂 globalThis）----
+// 网关 reload 会用 `index.js?v=时间戳` 重新 import 插件（src/registry.js:65-89），却不清 ESM 缓存、
+// 也不等旧实例结束 → 模块级变量会变成第二份：两条互不可见的串行队列 + 两个 client 同写 device.json，
+// 冷却时间戳也归零。实测（2026-12-16）这是唯一能真正造出「同刻 ≥2 并发打上游」的路径。
+// 因此队列、间隔、冷却、设备状态一律放进程级单例，reload 多少次都共用同一份。
+const RUNTIME_KEY = '__fanqieRuntime_v1'
+function runtime() {
+  if (!globalThis[RUNTIME_KEY]) {
+    globalThis[RUNTIME_KEY] = {
+      client: null,
+      rotateChain: null,
+      queueTail: Promise.resolve(),
+      lastUpstreamAt: 0,
+      lastRotateAt: 0,      // 任意换设备（含到期换新）
+      lastFailRotateAt: 0,  // 失败触发的换设备（受冷却约束）
+      circuitUntil: 0,
+      rotateFailStreak: 0,
+      needsWarm: false,
+      lastOkAt: 0,
+      metaFlushedAt: 0,
+    }
+  }
+  return globalThis[RUNTIME_KEY]
 }
 
-// 番茄风控识别：同一瞬间并发 ≥2 个上游请求会被限流（HTTP 200 + 空响应体/非 JSON）。
-// 实测（2026-12-16，17960 出口）：2 并发立即全部失败，但同一设备仅等 1~2 秒就恢复，
-// 串行 300ms 间隔连发 8 次全成功 → 这是瞬时限流，不是设备被封。这里只做识别，处置见 withClient。
+function getClient(host) {
+  const rt = runtime()
+  if (rt.client) return rt.client
+  const profilePath = path.join(CACHE_DIR, 'device.json')
+  rt.client = new FanqieClient({ profilePath, timeoutMs: Number(host?.config?.timeoutMs) || 20000 })
+  return rt.client
+}
+
+// 番茄风控识别（2026-12-16 实测）：被拒的形态是 HTTP 200 + 空响应体（非 JSON）。
+// 更重要的是「设备寿命」：全新设备每分钟单发一次，连续成功 8 分钟、第 9 分钟起持续空响应且不再恢复；
+// 串行 350ms 连发 42 次全成功；全新设备直接 2 并发立刻全空，但先串行预热 1 次后 2 并发正常。
+// → 空响应 ① 新设备还没预热 ② 设备已过期。两者处置不同：预热是等，过期是换。见 withClient。
 function isDeviceBlockedError(e) {
   const msg = String(e?.message || '')
   if (/响应不是 JSON|返回非 JSON/.test(msg)) return true
   if (Number(e?.status) === 200 && !String(e?.body || '').trim()) return true
   return false
 }
-let rotateChain = null
-function rotateDevice(host) {
-  if (!rotateChain) {
-    rotateChain = (async () => {
-      const profilePath = path.join(CACHE_DIR, 'device.json')
-      try { if (fs.existsSync(profilePath)) fs.renameSync(profilePath, profilePath + '.blocked-' + Date.now()) } catch {}
-      client = null
-      return getClient(host)
-    })().finally(() => { rotateChain = null })
-  }
-  return rotateChain
+// 401/403 与业务码 110(ILLEGAL_ACCESS)/100(FAST_REJECT) 才是「这台设备被上游判死」
+function isAuthFailError(e) {
+  const st = Number(e?.status)
+  if (st === 401 || st === 403) return true
+  const code = Number(e?.code)
+  return code === 110 || code === 100
+}
+// 429/5xx/传输错误：同设备短退避即可，不该退役设备
+function isTransientError(e) {
+  const st = Number(e?.status)
+  if (st === 429 || (st >= 500 && st < 600)) return true
+  if (st === 401 || st === 403) return false
+  const msg = String(e?.message || '')
+  return /aborted|abort|timeout|timed out|ECONN|socket|network|fetch failed/i.test(msg)
 }
 
-// 上游节流：番茄对并发敏感 → 所有上游请求串行排队 + 最小间隔。
-// 换设备后 60s 内不再连环换（防不停造新设备）；只有同设备退避重试仍失败才换。
-const MIN_GAP_MS = Number(process.env.FQ_MIN_GAP_MS ?? 350)
-const ROTATE_COOLDOWN_MS = 60000
-// 命中限流后同设备退避重试：实测 1~2 秒即恢复（不丢设备、不重新注册）
-const RATE_LIMIT_RETRY_DELAYS = [1200, 2500]
-let lastRotateAt = 0
-let queueTail = Promise.resolve()
-let lastUpstreamAt = 0
+function hostLog(host, level, ...args) {
+  // 走 host.log（registry.js:60 的 makePluginLog）→ 日志环里 source=fanqie；无 host.log 时退 console
+  const sink = host?.log && typeof host.log[level] === 'function' ? host.log : console
+  try { sink[level]('[fanqie]', ...args) } catch {}
+}
+function brief(e) { return String(e?.message || e).slice(0, 160) }
+
+// 上游节流：所有上游请求串行排队 + 最小间隔带随机抖动（固定节奏本身就是风控特征）
+const MIN_GAP_MS = Number(process.env.FQ_MIN_GAP_MS ?? 500)
+const JITTER_MS = Number(process.env.FQ_JITTER_MS ?? 300)
+// 空响应同设备只退避一次（设备过期时退避再久也没用，实测 9 分钟后 100% 空）
+const EMPTY_RETRY_DELAY_MS = Number(process.env.FQ_EMPTY_RETRY_MS ?? 1200)
+// 429/5xx/传输错误同设备短退避
+const TRANSIENT_RETRY_DELAYS = [200, 400]
+// 备用设备寿命参数（保留默认关闭）：实测设备寿命并不固定——同一台设备龄 29 分钟仍可用，
+// 另一台每分钟保活却第 9 分钟失效 → 不按年龄主动换设备，只在真失败时换（见 withClient）。
+// 需要时用 env 打开：FQ_DEVICE_TTL_MS / FQ_DEVICE_IDLE_MAX_MS
+const DEVICE_TTL_MS = Number(process.env.FQ_DEVICE_TTL_MS ?? 0)
+const DEVICE_IDLE_MAX_MS = Number(process.env.FQ_DEVICE_IDLE_MAX_MS ?? 0)
+// 失败触发换设备的冷却（防不停造新设备触发更高层风控）；连续换设备仍失败 → 整机熔断
+const ROTATE_COOLDOWN_MS = Number(process.env.FQ_ROTATE_COOLDOWN_MS ?? 10 * 60 * 1000)
+const CIRCUIT_COOLDOWN_MS = Number(process.env.FQ_CIRCUIT_COOLDOWN_MS ?? 60 * 1000)
+const CIRCUIT_MAX_ROTATE_FAILS = 2
+// 新设备注册后先等 1.5s 再串行预热（跨集群同步窗口）
+const WARMUP_DELAY_MS = 1500
+const MAX_ROTATE_PER_CALL = 2
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-function enqueue(fn) {
-  const run = queueTail.then(async () => {
-    const wait = lastUpstreamAt + MIN_GAP_MS - Date.now()
+
+// reload 后旧模块实例闭包仍在内存里（registry 会调本插件的 shutdown）→ 标记后旧实例不再发起上游请求
+let moduleDisposed = false
+let disposedReason = ''
+export function shutdown(reason = 'reload') {
+  if (moduleDisposed) return
+  moduleDisposed = true
+  disposedReason = String(reason)
+}
+
+function deviceFileInfo() {
+  const f = path.join(CACHE_DIR, 'device.json')
+  try {
+    const st = fs.statSync(f)
+    const p = JSON.parse(fs.readFileSync(f, 'utf8'))
+    return { deviceId: String(p.deviceId || ''), createdAt: Date.parse(p.createdAt) || st.mtimeMs }
+  } catch { return { deviceId: '', createdAt: 0 } }
+}
+function readMeta() {
+  try { return JSON.parse(fs.readFileSync(path.join(CACHE_DIR, 'device-meta.json'), 'utf8')) } catch { return {} }
+}
+function writeMeta(rt) {
+  const info = deviceFileInfo()
+  try {
+    fs.mkdirSync(CACHE_DIR, { recursive: true })
+    fs.writeFileSync(path.join(CACHE_DIR, 'device-meta.json'), JSON.stringify({ deviceId: info.deviceId, createdAt: info.createdAt, lastOkAt: rt.lastOkAt }))
+  } catch {}
+  rt.metaFlushedAt = Date.now()
+}
+function markOk(rt) {
+  rt.lastOkAt = Date.now()
+  const info = deviceFileInfo()
+  const meta = readMeta()
+  // 换了设备就立刻落盘（不等到 30s 去抖），否则新设备的 lastOkAt 读不到
+  if (Date.now() - rt.metaFlushedAt > 30000 || meta.deviceId !== info.deviceId) writeMeta(rt)
+}
+function deviceWarmed() {
+  const info = deviceFileInfo()
+  if (!info.deviceId) return false
+  const meta = readMeta()
+  return meta.deviceId === info.deviceId && Number(meta.lastOkAt) > 0
+}
+function deviceAgeText() {
+  const info = deviceFileInfo()
+  return info.createdAt ? `设备龄 ${Math.round((Date.now() - info.createdAt) / 60000)}min` : '设备龄未知'
+}
+function deviceStaleness() {
+  const info = deviceFileInfo()
+  if (!info.deviceId) return { expired: true, reason: '无设备档案' }
+  const meta = readMeta()
+  const lastOk = meta.deviceId === info.deviceId && meta.lastOkAt ? Number(meta.lastOkAt) : info.createdAt
+  const now = Date.now()
+  const age = now - info.createdAt
+  const idle = now - lastOk
+  const mins = (ms) => Math.round(ms / 60000)
+  if (DEVICE_TTL_MS > 0 && age > DEVICE_TTL_MS) return { expired: true, reason: `设备龄 ${mins(age)}min 超过上限 ${mins(DEVICE_TTL_MS)}min` }
+  if (DEVICE_IDLE_MAX_MS > 0 && idle > DEVICE_IDLE_MAX_MS) return { expired: true, reason: `已闲置 ${mins(idle)}min 超过上限 ${mins(DEVICE_IDLE_MAX_MS)}min` }
+  return { expired: false }
+}
+
+function rotateDevice(rt, host, reason, { force = false } = {}) {
+  if (rt.rotateChain) return rt.rotateChain
+  rt.rotateChain = (async () => {
+    const now = Date.now()
+    const since = now - rt.lastFailRotateAt
+    if (!force && rt.lastFailRotateAt && since < ROTATE_COOLDOWN_MS) {
+      const e = new Error(`番茄设备失效（${reason}），但距上次换设备仅 ${Math.round(since / 1000)}s（冷却 ${Math.round(ROTATE_COOLDOWN_MS / 1000)}s），保留现设备`)
+      e.status = 503
+      throw e
+    }
+    const profilePath = path.join(CACHE_DIR, 'device.json')
+    // 实测：每换一次设备 = 一次新的 device_register，旧设备被改名丢弃不再复用（.blocked-* 只增不删）
+    try { if (fs.existsSync(profilePath)) fs.renameSync(profilePath, profilePath + '.blocked-' + Date.now()) } catch {}
+    rt.client = null
+    rt.lastRotateAt = now
+    if (!force) rt.lastFailRotateAt = now
+    rt.lastOkAt = 0
+    rt.needsWarm = true
+    writeMeta(rt)
+    hostLog(host, 'warn', `换新设备身份（原因：${reason}）`)
+    return getClient(host)
+  })().finally(() => { rt.rotateChain = null })
+  return rt.rotateChain
+}
+
+function tripBreaker(rt, host, reason) {
+  rt.circuitUntil = Date.now() + CIRCUIT_COOLDOWN_MS
+  rt.rotateFailStreak = 0
+  hostLog(host, 'error', `熔断 ${Math.round(CIRCUIT_COOLDOWN_MS / 1000)}s（${reason}）`)
+}
+function circuitError(rt) {
+  const e = new Error(`番茄上游熔断中，${Math.max(1, Math.ceil((rt.circuitUntil - Date.now()) / 1000))}s 后恢复`)
+  e.status = 503
+  return e
+}
+
+// 新设备：先注册 → 等 1.5s（跨集群同步窗口，实测全新设备首请求并发会空、预热 1 次后正常）
+// → 串行打 1 次搜索确认可用；两次都失败就换一台
+async function ensureWarm(rt, host) {
+  let rotations = 0
+  while (rt.needsWarm || !deviceWarmed()) {
+    if (Date.now() < rt.circuitUntil) throw circuitError(rt)
+    const c = getClient(host)
+    const existed = !!deviceFileInfo().deviceId
+    let ok = false
+    for (let i = 0; i < 2 && !ok; i++) {
+      try {
+        await c.ensureGuest() // 无设备档案时这里会走 device_register
+        if (!existed && i === 0) await sleep(WARMUP_DELAY_MS)
+        await c.search('评书', { tab: 2, offset: 0, count: 1 })
+        ok = true
+      } catch (e) {
+        hostLog(host, 'warn', `新设备预热失败 #${i + 1}（${deviceAgeText()}）: ${brief(e)}`)
+        if (i === 0) await sleep(WARMUP_DELAY_MS)
+      }
+    }
+    if (ok) {
+      rt.needsWarm = false
+      markOk(rt)
+      hostLog(host, 'info', '新设备预热成功')
+      return
+    }
+    if (++rotations > MAX_ROTATE_PER_CALL) { tripBreaker(rt, host, '新设备连续预热失败'); throw circuitError(rt) }
+    await rotateDevice(rt, host, '新设备预热失败', { force: true })
+  }
+}
+
+function enqueue(rt, fn) {
+  const run = rt.queueTail.then(async () => {
+    const wait = rt.lastUpstreamAt + MIN_GAP_MS + Math.random() * JITTER_MS - Date.now()
     if (wait > 0) await sleep(wait)
-    try { return await fn() } finally { lastUpstreamAt = Date.now() }
+    try { return await fn() } finally { rt.lastUpstreamAt = Date.now() }
   })
-  queueTail = run.catch(() => {})
+  rt.queueTail = run.catch(() => {})
   return run
 }
 async function withClient(host, fn) {
-  // 整个重试过程占着队列：退避期间不让其它请求插进来并发打上游（并发就是触发条件）
-  return enqueue(async () => {
-    // 阶段一：同设备退避重试（瞬时限流，不换设备）
-    for (let i = 0; i <= RATE_LIMIT_RETRY_DELAYS.length; i++) {
-      try {
-        return await fn(getClient(host))
-      } catch (e) {
-        if (!isDeviceBlockedError(e)) throw e
-        const delay = RATE_LIMIT_RETRY_DELAYS[i]
-        if (delay == null) {
-          // 阶段二：退避都失败才认为设备本身被限 → 换新设备重试一次（60s 冷却防连环造设备）
-          if (Date.now() - lastRotateAt < ROTATE_COOLDOWN_MS) throw e
-          console.warn('[fanqie] 退避重试仍失败，换新设备身份重试:', String(e?.message || '').slice(0, 120))
-          await rotateDevice(host)
-          lastRotateAt = Date.now()
-          return await fn(getClient(host))
+  if (moduleDisposed) throw new Error('fanqie 插件实例已卸载（' + disposedReason + '）')
+  const rt = runtime()
+  // 整个过程占着队列：退避/预热期间不让其它请求插进来（同刻 ≥2 并发就是触发条件）
+  return enqueue(rt, async () => {
+    if (Date.now() < rt.circuitUntil) throw circuitError(rt)
+    let staleRotated = false
+    let emptyRetried = false
+    let rotations = 0
+    let transientLeft = TRANSIENT_RETRY_DELAYS.slice()
+    for (;;) {
+      // 1) 设备过期/久闲置 → 主动换新（不等这一发失败；不占失败冷却）
+      if (!staleRotated) {
+        const stale = deviceStaleness()
+        if (stale.expired) {
+          hostLog(host, 'warn', `${stale.reason}，主动换新设备`)
+          try { await rotateDevice(rt, host, stale.reason, { force: true }) } catch {}
+          staleRotated = true
         }
-        console.warn(`[fanqie] 上游瞬时限流（空响应/非JSON），${delay}ms 后同设备重试 #${i + 1}:`, String(e?.message || '').slice(0, 120))
-        await sleep(delay)
+      }
+      // 2) 新设备先预热再放业务请求
+      const wasWarm = !rt.needsWarm && deviceWarmed()
+      await ensureWarm(rt, host)
+      if (!wasWarm) {
+        // 预热本身就是一次上游请求，业务请求要再隔一个最小间隔
+        rt.lastUpstreamAt = Date.now()
+        await sleep(MIN_GAP_MS + Math.random() * JITTER_MS)
+      }
+      const c = getClient(host)
+      try {
+        const r = await fn(c)
+        rt.rotateFailStreak = 0
+        rt.circuitUntil = 0
+        markOk(rt)
+        return r
+      } catch (e) {
+        if (isDeviceBlockedError(e) && !emptyRetried) {
+          emptyRetried = true
+          hostLog(host, 'warn', `上游空响应（${deviceAgeText()}），${EMPTY_RETRY_DELAY_MS}ms 后同设备重试一次: ${brief(e)}`)
+          await sleep(EMPTY_RETRY_DELAY_MS)
+          continue
+        }
+        if (isTransientError(e) && transientLeft.length) {
+          const d = transientLeft.shift()
+          hostLog(host, 'warn', `上游瞬时错误，${d}ms 后同设备重试: ${brief(e)}`)
+          await sleep(d)
+          continue
+        }
+        // 走到这里：空响应重试后仍空 / 401·403 / code 110·100 / 瞬时错误退避耗尽 → 设备判死，换设备
+        if (!isDeviceBlockedError(e) && !isAuthFailError(e) && !isTransientError(e)) throw e
+        if (++rotations > MAX_ROTATE_PER_CALL) {
+          tripBreaker(rt, host, '换设备后仍失败')
+          throw e
+        }
+        // 连续换设备仍失败 → 不再造新设备，整机熔断（反复换设备本身会加重风控）
+        if (rt.rotateFailStreak + 1 >= CIRCUIT_MAX_ROTATE_FAILS) {
+          rt.rotateFailStreak++
+          tripBreaker(rt, host, `连续 ${rt.rotateFailStreak} 次换设备后仍失败`)
+          throw e
+        }
+        try {
+          await rotateDevice(rt, host, brief(e))
+        } catch (cooldownErr) {
+          // 冷却期内不换设备：直接失败，别拿死设备反复打上游
+          hostLog(host, 'warn', cooldownErr.message)
+          throw e
+        }
+        rt.rotateFailStreak++
+        emptyRetried = false
+        transientLeft = TRANSIENT_RETRY_DELAYS.slice()
       }
     }
   })
