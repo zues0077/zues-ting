@@ -64,7 +64,8 @@ export const usePlayerStore = defineStore('player', {
       this.loading = true
       try {
         const r = await gateway.audio(this.currentChapterId)
-        this.url = { value: r.url, expiresAt: r.expiresAt || 0, source: r.source || '' }
+        // 上游对 UA/Referer 敏感的源（如荔枝FM）会返回同源代理地址 proxyUrl，优先用它播放
+        this.url = { value: r.proxyUrl || r.url, expiresAt: r.expiresAt || 0, source: r.source || '' }
         this.error = ''
       } catch (e) {
         this.error = e.message

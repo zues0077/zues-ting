@@ -24,6 +24,7 @@ const ALLOWED = [
   '*.fqnovelpic.com',
   '*.qtfm.cn',
   '*.lrts.me',
+  '*.gzlzfm.com',
   ...(process.env.COVER_EXTRA_HOSTS ? process.env.COVER_EXTRA_HOSTS.split(',').map(s => s.trim()).filter(Boolean) : []),
 ]
 

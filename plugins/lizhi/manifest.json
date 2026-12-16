@@ -1,0 +1,18 @@
+{
+  "id": "lizhi",
+  "name": "荔枝FM",
+  "version": "1.0.0",
+  "capabilities": ["search", "chapters", "audio"],
+  "probe": {
+    "keywords": ["评书"],
+    "sampleChapterId": "2659363533316085804|2890796076123040774",
+    "timeoutMs": 30000
+  },
+  "permissions": {
+    "network": [
+      "m.lizhi.fm",
+      "*.lizhi.fm",
+      "*.gzlzfm.com"
+    ]
+  }
+}

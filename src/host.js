@@ -36,7 +36,8 @@ class Cache {
 }
 
 // 检查 URL 域名是否在插件声明的白名单内（支持 *.example.com）
-function hostAllowed(url, allowlist) {
+// 导出给宿主复用（如 /audio/proxy 回源前校验插件返回的音频地址）
+export function hostAllowed(url, allowlist) {
   if (!allowlist || allowlist.length === 0) return true // 未声明则不限（插件 manifest 应声明）
   let hostname
   try { hostname = new URL(url).hostname.toLowerCase() } catch { return false }

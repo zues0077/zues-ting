@@ -1,11 +1,13 @@
 // 有声书网关宿主服务：对外三接口 search/chapters/audio + 健康检查
 import http from 'node:http'
+import httpsMod from 'node:https'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import fsSync from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import './logger.js' // 先包装 console，后续日志都入环
 import { PluginRegistry } from './registry.js'
+import { hostAllowed } from './host.js'
 import { makeAuth } from './auth.js'
 import * as store from './store.js'
 import * as api from './api.js'
@@ -23,7 +25,7 @@ const HOST = process.env.HOST || '0.0.0.0'
 const API_TOKEN = process.env.API_TOKEN || ''
 const auth = makeAuth()
 
-const registry = new PluginRegistry(path.join(ROOT, 'plugins'))
+const registry = new PluginRegistry(process.env.PLUGINS_DIR || path.join(ROOT, 'plugins'))
 
 function json(res, status, obj) {
   if (res.headersSent) return // SSE/429 等已写出响应头时不再覆盖，避免 ERR_HTTP_HEADERS_SENT
@@ -123,6 +125,7 @@ async function serveLocalAudio(req, res, file) {
 }
 
 // audio 支持三种返回：{url,headers,expiresAt} JSON，或 302 重定向（?redirect=1），或插件解密本地文件 localFile（返回 localUrl 指向 /audio/stream）
+// 第四个字段 proxyUrl：对浏览器 UA 敏感的上游（如荔枝 FM：CDN 只认 okhttp UA）可让客户端改走 /audio/proxy 由网关带 headers 回源
 async function handleAudio(req, res, q) {
   const raw = q.get('chapter_id') || q.get('id') || ''
   const { source, opaque } = splitId(raw)
@@ -145,15 +148,98 @@ async function handleAudio(req, res, q) {
       res.writeHead(302, { Location: result.url })
       return res.end()
     }
+    // 插件声明 proxy:true 时附带 proxyUrl（网关代理地址），客户端优先用它播放
+    const proxyUrl = result.proxy ? makeProxyUrl(src, opaque, '') : ''
     return json(res, 200, {
       url: result.url,
       headers: result.headers || {},
       expiresAt: result.expiresAt || null,
       source: src,
+      ...(proxyUrl ? { proxyUrl } : {}),
     })
   } catch (e) {
     return json(res, 502, { error: e.message, source: src })
   }
+}
+
+// 通用音频上游代理：/audio/proxy?source=<src>&chapter_id=<raw>
+// 适用于上游只认特定 UA/Referer 的源（荔枝FM CDN 仅 okhttp UA 放行）：
+// 调插件 audio() 拿 {url, headers}，由网关带 headers 向上游流式回源，透传 Range/状态码/长度等。
+// 与 /audio 相同走鉴权（Basic/Bearer/Cookie）与音源权限；只用插件给定 URL（不接收客户端传入地址，防开放代理）。
+function makeProxyUrl(src, chapterId, base) {
+  return `${base || ''}/audio/proxy?chapter_id=${encodeURIComponent(`${src}:${chapterId}`)}`
+}
+
+async function handleAudioProxy(req, res, q) {
+  const raw = q.get('chapter_id') || q.get('id') || ''
+  const { source, opaque } = splitId(raw)
+  const src = source || q.get('source')
+  if (!src) return json(res, 400, { error: '缺 source（或在 chapter_id 中用 source: 前缀）' })
+  const rec = registry.get(src)
+  if (!rec) return json(res, 404, { error: '未知 source: ' + src })
+  let result
+  try {
+    result = await rec.impl.audio(opaque, rec.host)
+  } catch (e) {
+    return json(res, 502, { error: e.message, source: src })
+  }
+  if (!result?.url) return json(res, 502, { error: '插件未返回音频地址', source: src })
+  let target
+  try { target = new URL(result.url) } catch { return json(res, 502, { error: '插件返回的音频地址非法', source: src }) }
+  if (target.protocol !== 'http:' && target.protocol !== 'https:') return json(res, 502, { error: '音频地址协议不支持', source: src })
+  // 域名白名单：必须在插件 manifest.permissions.network 内（防插件 bug 造成 SSRF/开放代理）
+  if (!hostAllowed(result.url, rec.manifest?.permissions?.network || [])) {
+    return json(res, 403, { error: '音频域名不在插件白名单: ' + target.hostname, source: src })
+  }
+
+  const headers = {}
+  for (const [k, v] of Object.entries(result.headers || {})) {
+    if (typeof v === 'string' && v) headers[k] = v
+  }
+  // 透传 Range（浏览器拖动）
+  const range = req.headers?.range
+  if (range && /^bytes=\d*-\d*$/i.test(String(range).trim())) headers.Range = String(range).trim()
+
+  const lib = target.protocol === 'https:' ? httpsMod : http
+  const PROXY_TIMEOUT_MS = Number(process.env.AUDIO_PROXY_TIMEOUT_MS || 30000)
+  let done = false
+  const up = lib.request(target, {
+    method: 'GET', // 一律上游 GET（HEAD 由本端直接裁剪响应头，避免部分 CDN HEAD 行为差异）
+    headers,
+    timeout: PROXY_TIMEOUT_MS,
+    rejectUnauthorized: false,
+  }, upRes => {
+    if (done) { upRes.resume(); return }
+    done = true
+    if (res.headersSent) { upRes.resume(); return }
+    const status = upRes.statusCode || 502
+    if (status !== 200 && status !== 206) {
+      // 上游错误：读少量正文给明确错误，不原样透传上游 HTML（可能含 CDN 信息）
+      const chunks = []; let size = 0
+      upRes.on('data', c => { if (size < 4096) { chunks.push(Buffer.from(c)); size += c.length } })
+      upRes.on('end', () => {
+        const peek = Buffer.concat(chunks).toString('utf8').replace(/\s+/g, ' ').slice(0, 160)
+        json(res, 502, { error: `上游音频返回 HTTP ${status}`, source: src, upstreamStatus: status, upstreamBody: peek })
+      })
+      upRes.on('error', () => json(res, 502, { error: `上游音频返回 HTTP ${status}`, source: src, upstreamStatus: status }))
+      return
+    }
+    const outHeaders = {}
+    for (const k of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'last-modified', 'etag']) {
+      if (upRes.headers[k]) outHeaders[k] = upRes.headers[k]
+    }
+    if (!outHeaders['content-type']) outHeaders['content-type'] = 'application/octet-stream'
+    outHeaders['Cache-Control'] = 'private, max-age=300'
+    res.writeHead(status, outHeaders)
+    if (req.method === 'HEAD') { upRes.destroy(); return res.end() }
+    upRes.pipe(res)
+    upRes.on('error', () => { try { res.destroy() } catch {} })
+  })
+  up.on('timeout', () => { if (!done) { done = true; json(res, 504, { error: '上游音频代理超时', source: src }) } up.destroy() })
+  up.on('error', e => { if (!done) { done = true; json(res, 502, { error: '上游音频连接失败: ' + e.message, source: src }) } })
+  // 客户端断开时中止上游流（避免大文件空转）；监听 res 的 close，正常结束时 writableEnded=true 不会误杀
+  res.on('close', () => { if (!res.writableEnded) { try { up.destroy() } catch {} } })
+  up.end()
 }
 
 // 本地流直出（/audio/stream）：验签后调插件 audio 取 localFile 再 Range 输出
@@ -297,6 +383,18 @@ const server = http.createServer(async (req, res) => {
           return json(res, 403, { error: '无权访问该音源' })
         }
         return handleAudio(req, res, q)
+      }
+
+      // 通用音频上游代理（GET/HEAD）：与 /audio 同样鉴权；浏览器 <audio> 同源请求靠登录 Cookie 通过
+      if (u.pathname === '/audio/proxy') {
+        if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, { error: 'method not allowed' })
+        const raw = q.get('chapter_id') || q.get('id') || ''
+        const { source } = splitId(raw)
+        const src = source || q.get('source')
+        if (ident.enabled && ident.user?.role !== 'admin' && src && !(ident.user?.sources || []).includes(src)) {
+          return json(res, 403, { error: '无权访问该音源' })
+        }
+        return handleAudioProxy(req, res, q)
       }
 
       return json(res, 404, { error: 'not found' })

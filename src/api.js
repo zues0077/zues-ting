@@ -344,7 +344,7 @@ async function serveFile(res, file, { cache = 'no-cache' } = {}) {
 export async function serveStatic(req, res, pathname) {
   if (req.method !== 'GET' && req.method !== 'HEAD') return false
   // 已知网关接口绝不 fallback 成 HTML
-  const API_PATHS = ['/healthz', '/sources', '/search', '/chapters', '/audio', '/audio/stream', '/cover']
+  const API_PATHS = ['/healthz', '/sources', '/search', '/chapters', '/audio', '/audio/stream', '/audio/proxy', '/cover']
   if (API_PATHS.includes(pathname) || pathname.startsWith('/api/')) return false
   // dist 存在优先；否则回退旧 web/index.html 封面页
   let distExists = false
