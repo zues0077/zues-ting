@@ -8,3 +8,5 @@ data/
 web/app/dist/
 *.pem
 *.key
+plugins/*/.cache/
+
