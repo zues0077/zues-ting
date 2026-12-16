@@ -2,28 +2,35 @@
 import { ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useCatalogStore } from '../stores/catalog.js'
-import { useBookshelfStore } from '../stores/bookshelf.js'
 import { load as loadPersist, save as savePersist } from '../composables/usePersist.js'
 import BookCard from '../components/book/BookCard.vue'
 
 const router = useRouter()
 const catalog = useCatalogStore()
-const shelf = useBookshelfStore()
 const kw = ref('')
 const results = ref([]) // [{key, label, books}]
 const loading = ref(false)
-const tabs = ref([{ key: 'hot', label: '热门推荐' }, { key: 'shelf', label: '我的书架' }])
-const active = ref('hot')
 
 // 分类缓存：30 分钟复用（分类与词包变了改版本号即可失效）
-const HOT_CACHE_KEY = 'zt_hot_cache_v3'
+const HOT_CACHE_KEY = 'zt_hot_cache_v4'
 const HOT_TTL = 30 * 60 * 1000
 const PER_SOURCE = 2 // 每类每平台取几本，交替混排（不按平台分块）
 const WORDS_PER_CATEGORY = 2 // 每类取前几个搜索词（每个词各平台都搜，合并去重）
 
+// 书名归一化用于跨平台去重：去掉括号里的补充信息、取竖线/冒号后的主标题、去掉标点空白
+// 例：「白眉大侠 | 单田芳评书（喜马精制版）」「单田芳：白眉大侠（320回）」「白眉大侠|经典评书」→ 白眉大侠
+function titleKey(title) {
+  let s = String(title || '')
+    .replace(/[（(【\[][^）)】\]]*[）)】\]]/g, ' ')
+    .replace(/[｜|].*$/, ' ')
+    .replace(/^[^：:]*[：:]/, ' ')
+  s = s.replace(/[^\p{L}\p{N}]/gu, '').toLowerCase()
+  if (!s) s = String(title || '').replace(/[^\p{L}\p{N}]/gu, '').toLowerCase()
+  return s
+}
+
 onMounted(async () => {
   await catalog.loadSources()
-  shelf.load().catch(() => {})
   loadHot()
 })
 
@@ -43,6 +50,7 @@ async function loadHot() {
   for (const cat of catalog.categories) {
     const books = []
     const seen = new Set()
+    const seenTitle = new Set()
     // 取该分类的词包（主词优先），一轮后不足 6 本再补下一个词；够 6 本就停
     for (const w of cat.words.slice(0, WORDS_PER_CATEGORY)) {
       // 各平台并行搜；某平台失败/风控不影响其它平台
@@ -57,11 +65,15 @@ async function loadHot() {
         for (const { id, books: list } of perPlatform) {
           const b = list[round]
           if (!b || seen.has(b.id)) continue
+          // 跨平台同名书只留一本（同一本书在不同平台重复出现会显得推荐页很水）
+          const tk = titleKey(b.title)
+          if (tk && seenTitle.has(tk)) continue
           seen.add(b.id)
+          if (tk) seenTitle.add(tk)
           books.push({ ...b, source: b.source || id })
         }
       }
-      if (books.length >= PER_SOURCE * 2) break
+      if (books.length >= PER_SOURCE * 3) break
     }
     if (books.length) out.push({ key: cat.key, label: cat.label, books })
     results.value = out.slice()
@@ -86,27 +98,14 @@ function goSearch() {
       </div>
     </div>
 
-    <div class="chapter-toolbar">
-      <button v-for="t in tabs" :key="t.key" class="chip" :class="{active: active===t.key}" @click="active=t.key">{{ t.label }}</button>
+    <div v-if="loading && !results.length" class="grid">
+      <div v-for="i in 12" :key="i" class="skeleton"></div>
     </div>
-
-    <template v-if="active==='hot'">
-      <div v-if="loading && !results.length" class="grid">
-        <div v-for="i in 12" :key="i" class="skeleton"></div>
-      </div>
-      <div v-for="cat in results" :key="cat.key" style="margin-bottom:32px">
-        <div class="section-title"><h2>{{ cat.label }}</h2><span class="sub">{{ cat.books.length }} 本</span></div>
-        <div class="grid"><BookCard v-for="b in cat.books" :key="b.id" :book="b" /></div>
-      </div>
-      <div v-if="loading && results.length" class="state">加载更多分类…</div>
-      <div v-if="!loading && !results.length" class="state">暂无推荐，试试搜索</div>
-    </template>
-
-    <template v-else>
-      <div v-if="shelf.filtered.length" class="grid">
-        <BookCard v-for="b in shelf.filtered" :key="b.id" :book="b" />
-      </div>
-      <div v-else class="state">书架还是空的，去搜索添加吧</div>
-    </template>
+    <div v-for="cat in results" :key="cat.key" style="margin-bottom:32px">
+      <div class="section-title"><h2>{{ cat.label }}</h2><span class="sub">{{ cat.books.length }} 本</span></div>
+      <div class="grid"><BookCard v-for="b in cat.books" :key="b.id" :book="b" /></div>
+    </div>
+    <div v-if="loading && results.length" class="state">加载更多分类…</div>
+    <div v-if="!loading && !results.length" class="state">暂无推荐，试试搜索</div>
   </div>
 </template>
