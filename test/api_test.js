@@ -11,6 +11,10 @@ const PORT = 19599 + Math.floor(Math.random() * 300)
 const BASE = 'http://127.0.0.1:' + PORT
 const USER = 'admin'
 const PASS = 'testpass123'
+// 独立目录（原与 ops_test 共用 .test-run 会互相污染）
+import fs from 'node:fs'
+const DATA_DIR = path.join(ROOT, 'data', '.test-api')
+fs.rmSync(DATA_DIR, { recursive: true, force: true })
 // scrypt$salt$hex — 由 tools/hashpass.js 风格生成
 import crypto from 'node:crypto'
 const salt = crypto.randomBytes(16)
@@ -19,7 +23,7 @@ const AUTH = 'Basic ' + Buffer.from(USER + ':' + PASS).toString('base64')
 
 const child = spawn(NODE, [path.join(ROOT, 'src', 'server.js')], {
   cwd: ROOT,
-  env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', ADMIN_USER: USER, ADMIN_PASS_HASH: hash, DATA_DIR: path.join(ROOT, 'data', '.test-run') },
+  env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', ADMIN_USER: USER, ADMIN_PASS_HASH: hash, DATA_DIR },
   stdio: ['ignore', 'pipe', 'pipe'],
 })
 let serverLog = ''

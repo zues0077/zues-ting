@@ -10,7 +10,9 @@ const ROOT = path.resolve(__dirname, '..')
 const PORT = 19851
 const AUTH = 'Basic ' + Buffer.from('admin:test123').toString('base64')
 
-process.env.DATA_DIR = path.join(ROOT, 'data', '.test-run')
+// 独立目录：与 api_test 共用 .test-run 时，api_test 写入的 users.json 会让明文密码配置失效（SSE 401）
+process.env.DATA_DIR = path.join(ROOT, 'data', '.test-ops')
+fs.rmSync(process.env.DATA_DIR, { recursive: true, force: true })
 process.env.ADMIN_USER = 'admin'
 process.env.ADMIN_PASS_HASH = '' // 明文密码 test123
 process.env.PORT = String(PORT)

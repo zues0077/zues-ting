@@ -6,7 +6,7 @@ watch(() => props.src, () => { failed.value = false })
 
 // 第三方封面走网关 /cover 代理：统一转成浏览器能显示的 JPEG（番茄封面是 HEIC，Chrome 不解码）
 // 只代理白名单域名（与 src/cover.js 一致），其它地址原样直连
-const COVER_HOSTS = /(^|\.)(fqnovelpic\.com|qtfm\.cn|lrts\.me|gzlzfm\.com)$/i
+const COVER_HOSTS = /(^|\.)(fqnovelpic\.com|qtfm\.cn|lrts\.me|gzlzfm\.com|bookan\.com\.cn)$/i
 const url = computed(() => {
   const s = props.src || ''
   if (!/^https?:\/\//i.test(s)) return s

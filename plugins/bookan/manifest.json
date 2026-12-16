@@ -1,0 +1,20 @@
+{
+  "id": "bookan",
+  "name": "博看听书",
+  "version": "1.0.0",
+  "capabilities": ["search", "chapters", "audio"],
+  "probe": {
+    "keywords": ["评书"],
+    "sampleChapterId": "9680909|4042708|1",
+    "timeoutMs": 30000
+  },
+  "permissions": {
+    "network": [
+      "es.bookan.com.cn",
+      "api.bookan.com.cn",
+      "audio.bookan.com.cn",
+      "epub.bookan.com.cn",
+      "*.bookan.com.cn"
+    ]
+  }
+}
