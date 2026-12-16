@@ -23,8 +23,9 @@ function getClient(host) {
   return client
 }
 
-// 番茄风控识别：旧设备/出口被限时上游回 HTTP 200 + 空响应体（非 JSON），或 code 类错误。
-// 处置：丢弃旧 device.json（改名留档）→ 新建设备身份重新注册 → 重试一次（对应 246 实测旧设备被限、新设备立刻可用）。
+// 番茄风控识别：同一瞬间并发 ≥2 个上游请求会被限流（HTTP 200 + 空响应体/非 JSON）。
+// 实测（2026-12-16，17960 出口）：2 并发立即全部失败，但同一设备仅等 1~2 秒就恢复，
+// 串行 300ms 间隔连发 8 次全成功 → 这是瞬时限流，不是设备被封。这里只做识别，处置见 withClient。
 function isDeviceBlockedError(e) {
   const msg = String(e?.message || '')
   if (/响应不是 JSON|返回非 JSON/.test(msg)) return true
@@ -44,33 +45,48 @@ function rotateDevice(host) {
   return rotateChain
 }
 
-// 上游节流：番茄对并发请求敏感（推荐页并发搜 3~15 词时新设备刚注册就被限，实测 16:43 再次风控）。
-// 所有上游请求串行排队 + 最小间隔，防止并发打爆设备身份；换设备后 60s 内不再连环换（防不停造新设备）。
-const MIN_GAP_MS = Number(process.env.FQ_MIN_GAP_MS) || 350
+// 上游节流：番茄对并发敏感 → 所有上游请求串行排队 + 最小间隔。
+// 换设备后 60s 内不再连环换（防不停造新设备）；只有同设备退避重试仍失败才换。
+const MIN_GAP_MS = Number(process.env.FQ_MIN_GAP_MS ?? 350)
 const ROTATE_COOLDOWN_MS = 60000
+// 命中限流后同设备退避重试：实测 1~2 秒即恢复（不丢设备、不重新注册）
+const RATE_LIMIT_RETRY_DELAYS = [1200, 2500]
 let lastRotateAt = 0
 let queueTail = Promise.resolve()
 let lastUpstreamAt = 0
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 function enqueue(fn) {
   const run = queueTail.then(async () => {
     const wait = lastUpstreamAt + MIN_GAP_MS - Date.now()
-    if (wait > 0) await new Promise((r) => setTimeout(r, wait))
+    if (wait > 0) await sleep(wait)
     try { return await fn() } finally { lastUpstreamAt = Date.now() }
   })
   queueTail = run.catch(() => {})
   return run
 }
 async function withClient(host, fn) {
-  try {
-    return await enqueue(() => fn(getClient(host)))
-  } catch (e) {
-    if (!isDeviceBlockedError(e)) throw e
-    if (Date.now() - lastRotateAt < ROTATE_COOLDOWN_MS) throw e // 刚换过还失败：不再连环轮换
-    console.warn('[fanqie] 设备疑似被风控（空响应/非JSON），换新设备身份重试:', String(e?.message || '').slice(0, 120))
-    await rotateDevice(host)
-    lastRotateAt = Date.now()
-    return enqueue(() => fn(getClient(host)))
-  }
+  // 整个重试过程占着队列：退避期间不让其它请求插进来并发打上游（并发就是触发条件）
+  return enqueue(async () => {
+    // 阶段一：同设备退避重试（瞬时限流，不换设备）
+    for (let i = 0; i <= RATE_LIMIT_RETRY_DELAYS.length; i++) {
+      try {
+        return await fn(getClient(host))
+      } catch (e) {
+        if (!isDeviceBlockedError(e)) throw e
+        const delay = RATE_LIMIT_RETRY_DELAYS[i]
+        if (delay == null) {
+          // 阶段二：退避都失败才认为设备本身被限 → 换新设备重试一次（60s 冷却防连环造设备）
+          if (Date.now() - lastRotateAt < ROTATE_COOLDOWN_MS) throw e
+          console.warn('[fanqie] 退避重试仍失败，换新设备身份重试:', String(e?.message || '').slice(0, 120))
+          await rotateDevice(host)
+          lastRotateAt = Date.now()
+          return await fn(getClient(host))
+        }
+        console.warn(`[fanqie] 上游瞬时限流（空响应/非JSON），${delay}ms 后同设备重试 #${i + 1}:`, String(e?.message || '').slice(0, 120))
+        await sleep(delay)
+      }
+    }
+  })
 }
 
 function ensureCacheDir() {
