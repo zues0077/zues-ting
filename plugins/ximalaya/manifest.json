@@ -1,0 +1,19 @@
+{
+  "id": "ximalaya",
+  "name": "喜马拉雅",
+  "version": "1.0.0",
+  "capabilities": ["search", "chapters", "audio"],
+  "probe": {
+    "keywords": ["白眉大侠"],
+    "sampleChapterId": "25202",
+    "timeoutMs": 30000
+  },
+  "permissions": {
+    "network": [
+      "search.ximalaya.com",
+      "mobile.ximalaya.com",
+      "www.ximalaya.com",
+      "*.xmcdn.com"
+    ]
+  }
+}
