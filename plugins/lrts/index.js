@@ -21,6 +21,17 @@ function bigIntSafeParse(text, fields) {
   return JSON.parse(s)
 }
 
+// 上游 shapi 搜索不返回集数字段（实测 item 只有 entityId/name/author/announcer/cover/plays/reason/webUrl）。
+// 但书名普遍带「（N回）」，实测「单田芳」18 本里 17 本可提取且与详情一致（如 6522 书名 485 回 = 详情 485 集）。
+// 仅在正规字段缺失时用书名兜底；提取不到就给 0（不瞎编），前端按 0 不显示角标。
+function chaptersCountOf(it) {
+  const explicit = Number(it.trackCount || it.count || it.tracks || it.serialCount || it.trackNum || 0)
+  if (explicit > 0) return explicit
+  const m = String(it.name || '').match(/[（(]?\s*(\d{1,5})\s*[回集部]/)
+  const guessed = m ? Number(m[1]) : 0
+  return Number.isFinite(guessed) && guessed > 0 ? guessed : 0
+}
+
 export async function search(keyword, page, host) {
   const url = `${SEARCH_API}?keyword=${encodeURIComponent(keyword)}&pageSize=20&pageNo=${page}&type=0`
   const txt = await host.getText(url, { retries: 3 })
@@ -33,7 +44,7 @@ export async function search(keyword, page, host) {
     author: it.author || '',
     cover: it.cover || '',
     narrator: it.announcer || '',
-    chaptersCount: Number(it.trackCount || it.count || 0),
+    chaptersCount: chaptersCountOf(it),
     description: it.description || it.intro || '',
   }))
   return { books, total: Number(data.data?.count || books.length) }

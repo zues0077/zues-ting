@@ -98,32 +98,30 @@ export async function search(keyword, page, host) {
   const { items, rc: nextRc } = await fetchSearchPage(kw, p, rc, host)
   host.cache?.set?.(`lz:rc:${normalizeKeyword(kw)}:${p}`, { rc: nextRc }, RC_TTL_MS)
 
-  // 按主播聚合：一个主播 = 一本书；只统计有 trackUrl 的免费集，避免聚合出「点开全是付费集」的主播
+  // 按主播聚合：一个主播 = 一本书（只保留至少一条免费集的主播，避免点开全是付费集）。
+  // 关键修正：搜索上游没有可靠的「主播节目总数」字段（userInfo.audioNum 实测恒为 0，顶层无 total）。
+  // 旧实现把「本搜索页去重后的免费集数（1~3 条）」当 chaptersCount，与详情实际数百集严重不符，属误导。
+  // 既然拿不到真实总数，就置 0 —— 前端按 0 不显示集数角标，不展示错误数字。真实集数在 chapters() 里翻页现取。
   const byJockey = new Map()
   for (const it of items) {
     if (!isFreeVoice(it)) continue
     const vi = it.voiceInfo || {}
     const ui = it.userInfo || {}
     const jockey = String(ui.userId || vi.jockeyId || '')
-    const voiceId = String(vi.voiceId || '')
-    if (!/^\d+$/.test(jockey) || !voiceId) continue
-    let b = byJockey.get(jockey)
-    if (!b) {
-      b = {
+    if (!/^\d+$/.test(jockey)) continue
+    if (!byJockey.has(jockey)) {
+      byJockey.set(jockey, {
         id: jockey,
         title: ui.name || vi.name || `主播${jockey}`,
         author: '',
         cover: fixCover(ui.photo || vi.imageUrl || ''),
         narrator: ui.name || '',
-        chaptersCount: 0,
+        chaptersCount: 0, // 上游无可靠总数，不显示角标（详见上方注释）
         description: '',
-        _seen: new Set(),
-      }
-      byJockey.set(jockey, b)
+      })
     }
-    if (!b._seen.has(voiceId)) { b._seen.add(voiceId); b.chaptersCount++ }
   }
-  const books = [...byJockey.values()].map(({ _seen, ...b }) => b)
+  const books = [...byJockey.values()]
   // 没有 total 字段：用本页聚合出的书籍数当 total（够前端展示）
   return { books, total: books.length }
 }
