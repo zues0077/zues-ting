@@ -1,6 +1,6 @@
 <script setup>
 import { ref, computed, onMounted, watch, nextTick } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useCatalogStore } from '../stores/catalog.js'
 import { useBookshelfStore } from '../stores/bookshelf.js'
 import { usePlayerStore } from '../stores/player.js'
@@ -8,6 +8,7 @@ import { formatTime } from '../utils/id.js'
 import CoverImage from '../components/common/CoverImage.vue'
 
 const route = useRoute()
+const router = useRouter()
 const catalog = useCatalogStore()
 const shelf = useBookshelfStore()
 const player = usePlayerStore()
@@ -82,6 +83,13 @@ async function addShelf() {
   if (!existed && chapters.value.length) shelf.cacheChapters(bookId.value, chapters.value).catch(() => {})
 }
 
+// 返回：优先回到站内上一页（通常是搜索结果）；直接打开深链无历史时回搜索页
+function goBack() {
+  // vue-router 在 history.state.back 里记录站内来源，非本站进入时为 null
+  if (window.history.state?.back) router.back()
+  else router.push({ name: 'search' })
+}
+
 const inShelf = computed(() => !!shelf.byId(bookId.value))
 const pctOf = (ch) => {
   const p = player.progress[ch.id]
@@ -91,6 +99,9 @@ const pctOf = (ch) => {
 
 <template>
   <div class="page container">
+    <button class="back-btn" @click="goBack" title="返回上一页">
+      <span class="arrow">←</span> 返回
+    </button>
     <div v-if="loading" class="state"><span class="spin">◌</span> 加载章节中（音源较多时可能要几秒）…</div>
     <div v-else-if="error && !chapters.length" class="state" style="color:var(--red)">{{ error }}</div>
     <template v-else>
@@ -137,6 +148,14 @@ const pctOf = (ch) => {
 </template>
 
 <style scoped>
+.back-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  margin-bottom: 16px; padding: 8px 16px;
+  background: var(--bg-3); border: 1px solid var(--border); border-radius: 999px;
+  color: var(--text-2); font-size: 14px; cursor: pointer; transition: .15s;
+}
+.back-btn:hover { color: #fff; border-color: var(--brand); background: rgba(109,108,240,.18); }
+.back-btn .arrow { font-size: 18px; line-height: 1; }
 .detail-cover { max-width: 180px; }
 .chapter-row.locate { box-shadow: inset 2px 0 0 var(--accent); background: rgba(230,184,78,.08); }
 </style>

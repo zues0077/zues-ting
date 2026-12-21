@@ -27,6 +27,12 @@
         "type": "number",
         "title": "刷新间隔（小时）",
         "default": 12
+      },
+      "proxyUrl": {
+        "type": "string",
+        "title": "代理地址",
+        "description": "HTTP 代理地址（如 http://proxy-host:port）。只对本插件生效，留空则直连。用于访问需梯子的书源",
+        "default": ""
       }
     }
   },

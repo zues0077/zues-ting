@@ -265,5 +265,23 @@ await t('pickSources 过滤需登录/Java重/非音频', () => {
   assert.equal(skipped.noSearch, 1)
 })
 
+await t('pickSources 精选白名单命中时只留白名单源', async () => {
+  const crypto = await import('node:crypto')
+  const sidOf = s => crypto.createHash('sha1').update(String(s.bookSourceUrl || '') + '|' + String(s.bookSourceName || '')).digest('hex').slice(0, 8)
+  const keep = { bookSourceName: 'keep', bookSourceUrl: 'http://x/', bookSourceType: 1, searchUrl: 'http://x/s?k={{key}}' }
+  const drop = { bookSourceName: 'drop', bookSourceUrl: 'http://y/', bookSourceType: 1, searchUrl: 'http://y/s?k={{key}}' }
+  const { picked, skipped } = pickSources([keep, drop], [sidOf(keep)])
+  assert.equal(picked.length, 1)
+  assert.equal(picked[0].bookSourceName, 'keep')
+  assert.equal(skipped.notFeatured, 1)
+})
+
+await t('pickSources 白名单全不命中时兜底（不让插件变空）', async () => {
+  const s = { bookSourceName: 'solo', bookSourceUrl: 'http://z/', bookSourceType: 1, searchUrl: 'http://z/s?k={{key}}' }
+  const { picked } = pickSources([s], ['deadbeef'])
+  assert.equal(picked.length, 1)
+  assert.equal(picked[0].bookSourceName, 'solo')
+})
+
 console.log(`\n结果：${pass} 通过，${fail} 失败`)
 process.exit(fail ? 1 : 0)

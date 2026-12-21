@@ -83,7 +83,8 @@ export async function syncFromHub(host, { hubUrl, hubPath } = {}) {
     const p = hubPath || host?.config?.hubPath || DEFAULT_PATH
     const url = base + p
     try {
-      const res = await host.request(url, { retries: 1, timeoutMs: 60000, maxBytes: MAX_PACKAGE_BYTES, followRedirect: true, allowRedirectHosts: true })
+      // hub 是内网地址，显式直连（不受插件级代理影响）
+      const res = await host.request(url, { retries: 1, timeoutMs: 60000, maxBytes: MAX_PACKAGE_BYTES, followRedirect: true, allowRedirectHosts: true, proxyUrl: '' })
       if (res.status < 200 || res.status >= 300) throw new Error('hub HTTP ' + res.status)
       let all
       try { all = JSON.parse(res.buffer.toString('utf8')) } catch { throw new Error('hub 包不是合法 JSON') }

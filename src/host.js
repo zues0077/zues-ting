@@ -50,12 +50,11 @@ export function hostAllowed(url, allowlist) {
   })
 }
 
-// 单次 HTTP(S) 请求
-function rawRequest(url, { method = 'GET', headers = {}, body = null, timeoutMs = 10000, maxBytes = MAX_BYTES } = {}) {
+// 单次 HTTP(S) 请求。proxyUrl 可选：走 HTTP 代理（http 用绝对 URL，https 用 CONNECT 隧道），零依赖。
+function rawRequest(url, { method = 'GET', headers = {}, body = null, timeoutMs = 10000, maxBytes = MAX_BYTES, proxyUrl = '' } = {}) {
   return new Promise((resolve, reject) => {
     let u
     try { u = new URL(url) } catch (e) { return reject(new Error('bad url: ' + url)) }
-    const mod = u.protocol === 'https:' ? https : http
     const h = { 'User-Agent': DEFAULT_UA, ...headers }
     const limit = Math.min(Math.max(Number(maxBytes) || MAX_BYTES, 1024), MAX_BYTES_HARD)
     let payload = null
@@ -64,9 +63,7 @@ function rawRequest(url, { method = 'GET', headers = {}, body = null, timeoutMs 
       if (!h['Content-Type']) h['Content-Type'] = 'application/json'
       h['Content-Length'] = Buffer.byteLength(payload)
     }
-    const req = mod.request(u, {
-      method, headers: h, timeout: timeoutMs, rejectUnauthorized: false
-    }, res => {
+    const onData = (res, req) => {
       const chunks = []
       let size = 0
       res.on('data', c => {
@@ -74,12 +71,52 @@ function rawRequest(url, { method = 'GET', headers = {}, body = null, timeoutMs 
         if (size > limit) { req.destroy(new Error('response too large')); return }
         chunks.push(Buffer.from(c))
       })
-      res.on('end', () => resolve({
-        status: res.statusCode,
-        headers: res.headers,
-        buffer: Buffer.concat(chunks),
-      }))
-    })
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, buffer: Buffer.concat(chunks) }))
+    }
+
+    // 代理分支
+    if (proxyUrl) {
+      let p
+      try { p = new URL(proxyUrl) } catch { return reject(new Error('bad proxyUrl: ' + proxyUrl)) }
+      if (p.protocol !== 'http:' && p.protocol !== 'https:') return reject(new Error('proxy 协议不支持: ' + p.protocol))
+      const proxyMod = p.protocol === 'https:' ? https : http
+      // http 目标：请求发给代理，path 用绝对 URL
+      if (u.protocol === 'http:') {
+        const ph = { ...h, Host: u.host }
+        const req = proxyMod.request(p, { method, headers: ph, path: url, timeout: timeoutMs, rejectUnauthorized: false }, res => onData(res, req))
+        req.on('timeout', () => req.destroy(new Error('timeout')))
+        req.on('error', reject)
+        if (payload) req.write(payload)
+        return req.end()
+      }
+      // https 目标：CONNECT 建隧道，再在隧道里发 https 请求
+      const connectReq = proxyMod.request(p, {
+        method: 'CONNECT',
+        path: `${u.hostname}:${u.port || 443}`,
+        headers: { Host: `${u.hostname}:${u.port || 443}` },
+        timeout: timeoutMs, rejectUnauthorized: false,
+      })
+      connectReq.on('connect', (res, socket) => {
+        if (res.statusCode !== 200) { socket.destroy(); return reject(new Error('proxy CONNECT ' + res.statusCode)) }
+        const req = https.request({
+          method, headers: h, agent: false, socket, servername: u.hostname,
+          timeout: timeoutMs, rejectUnauthorized: false,
+        }, r2 => onData(r2, req))
+        req.on('timeout', () => req.destroy(new Error('timeout')))
+        req.on('error', reject)
+        if (payload) req.write(payload)
+        req.end()
+      })
+      connectReq.on('timeout', () => connectReq.destroy(new Error('proxy connect timeout')))
+      connectReq.on('error', reject)
+      return connectReq.end()
+    }
+
+    // 直连分支（原有逻辑）
+    const mod = u.protocol === 'https:' ? https : http
+    const req = mod.request(u, {
+      method, headers: h, timeout: timeoutMs, rejectUnauthorized: false
+    }, res => onData(res, req))
     req.on('timeout', () => req.destroy(new Error('timeout')))
     req.on('error', reject)
     if (payload) req.write(payload)
@@ -101,6 +138,11 @@ export function makeHost(sourceId, manifest, opts = {}) {
   async function request(url, opts = {}) {
     let curUrl = url
     let curOpts = opts
+    // 代理：插件级默认（config.proxyUrl）+ 请求级覆盖（opts.proxyUrl，传空串=直连）
+    const pluginProxy = config?.proxyUrl || ''
+    if (!Object.prototype.hasOwnProperty.call(curOpts, 'proxyUrl') && pluginProxy) {
+      curOpts = { ...curOpts, proxyUrl: pluginProxy }
+    }
     const maxRedirects = opts.followRedirect ? (opts.maxRedirects ?? 3) : 0
     for (let redirect = 0; redirect <= maxRedirects; redirect++) {
       if (!hostAllowed(curUrl, effectiveAllow())) throw new Error('domain not allowed by plugin: ' + curUrl)
