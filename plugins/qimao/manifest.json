@@ -1,0 +1,18 @@
+{
+  "id": "qimao",
+  "name": "七猫听书",
+  "version": "1.0.0",
+  "capabilities": ["search", "chapters", "audio"],
+  "probe": {
+    "keywords": ["白眉大侠"],
+    "timeoutMs": 30000
+  },
+  "permissions": {
+    "network": [
+      "api-bc.wtzw.com",
+      "api-ks.wtzw.com",
+      "xiaoshuo.wtzw.com",
+      "cdn-audio.qimao.com"
+    ]
+  }
+}
