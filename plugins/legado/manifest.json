@@ -1,0 +1,36 @@
+{
+  "id": "legado",
+  "name": "Legado 书源",
+  "version": "1.0.0",
+  "capabilities": ["search", "chapters", "audio"],
+  "description": "legado 规则执行器：从 hub 定时拉取有声书源并自动筛选（仅免登录、非 Java 重依赖）",
+  "probe": {
+    "keywords": ["评书"],
+    "timeoutMs": 120000
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "hubUrl": {
+        "type": "string",
+        "title": "书源 hub 地址",
+        "description": "booksource-hub 根地址（含端口），需在后台配置填写",
+        "default": ""
+      },
+      "hubPath": {
+        "type": "string",
+        "title": "书源包路径",
+        "description": "hub 上 legado 全量书源 JSON 路径",
+        "default": "/publish/sources-app-legado.json"
+      },
+      "refreshHours": {
+        "type": "number",
+        "title": "刷新间隔（小时）",
+        "default": 12
+      }
+    }
+  },
+  "permissions": {
+    "network": []
+  }
+}

@@ -188,7 +188,9 @@ async function handleAudioProxy(req, res, q) {
   try { target = new URL(result.url) } catch { return json(res, 502, { error: '插件返回的音频地址非法', source: src }) }
   if (target.protocol !== 'http:' && target.protocol !== 'https:') return json(res, 502, { error: '音频地址协议不支持', source: src })
   // 域名白名单：必须在插件 manifest.permissions.network 内（防插件 bug 造成 SSRF/开放代理）
-  if (!hostAllowed(result.url, rec.manifest?.permissions?.network || [])) {
+  // 插件若声明了动态白名单（host.allowHosts，如 legado 从 hub 拉到的源），一并放行
+  const allowList = typeof rec.host?.allowedHosts === 'function' ? rec.host.allowedHosts() : (rec.manifest?.permissions?.network || [])
+  if (!hostAllowed(result.url, allowList)) {
     return json(res, 403, { error: '音频域名不在插件白名单: ' + target.hostname, source: src })
   }
 
