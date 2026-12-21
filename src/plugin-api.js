@@ -75,6 +75,20 @@ export async function handlePluginApi(method, pathname, q, req, res, ctx) {
   m = p.match(/^\/api\/plugins\/([^/]+)\/probe$/)
   if (m && method === 'POST') return json(res, 200, await probe.probePlugin(registry, decodeURIComponent(m[1]))), true
 
+  // legado 动态健康筛选：手动触发体检 / 查健康状态（仅对实现了 runHealth 的插件有效）
+  m = p.match(/^\/api\/plugins\/([^/]+)\/health\/run$/)
+  if (m && method === 'POST') {
+    const rec = registry.get(decodeURIComponent(m[1]))
+    if (!rec || typeof rec.impl?.runHealth !== 'function') return json(res, 404, { error: '插件不支持健康筛选' }), true
+    return json(res, 200, await rec.impl.runHealth(rec.host)), true
+  }
+  m = p.match(/^\/api\/plugins\/([^/]+)\/health\/status$/)
+  if (m && method === 'GET') {
+    const rec = registry.get(decodeURIComponent(m[1]))
+    if (!rec || typeof rec.impl?.healthStatus !== 'function') return json(res, 404, { error: '插件不支持健康筛选' }), true
+    return json(res, 200, await rec.impl.healthStatus()), true
+  }
+
   // 日志
   if (p === '/api/logs' && method === 'GET') {
     return json(res, 200, logger.query({

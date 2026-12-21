@@ -23,8 +23,9 @@ export function heavyJava(s) {
   return HEAVY_JAVA.test(JSON.stringify(s))
 }
 
-// 从全量书源数组里筛选可用源
-export function pickSources(all) {
+// 基础筛选：有声 + 免登录 + 非 Java 重 + 有搜索 + 去重。不做精选白名单。
+// 这是体检的候选池（体检要覆盖所有可能能听的源，不只当前健康的）。
+export function basicCandidates(all) {
   const picked = []
   const skipped = { notAudio: 0, login: 0, heavyJava: 0, noSearch: 0, dup: 0 }
   const seen = new Set()
@@ -39,4 +40,9 @@ export function pickSources(all) {
     picked.push(s)
   }
   return { picked, skipped }
+}
+
+// 从全量书源数组里筛选可用源（兼容旧调用：等价于基础筛选）
+export function pickSources(all) {
+  return basicCandidates(all)
 }

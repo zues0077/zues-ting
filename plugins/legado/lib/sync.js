@@ -6,7 +6,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { paths } from '../../../src/store.js'
-import { pickSources } from './filter.js'
+import { pickSources, basicCandidates } from './filter.js'
 
 const DEFAULT_HUB = '' // hub 地址必须在插件配置里填，不写死内网 IP（隐私）
 const DEFAULT_PATH = '/publish/sources-app-legado.json'
@@ -19,9 +19,8 @@ let lastSyncAt = 0
 let lastError = ''
 let cache = null // { at, sources: [{ sid, name, ...full }] }
 
-function storeFile() {
-  return path.join(paths.DATA_DIR, 'legado-sources.json')
-}
+function storeFile() { return path.join(paths.DATA_DIR, 'legado-sources.json') }
+function candidatesFile() { return path.join(paths.DATA_DIR, 'legado-candidates.json') }
 
 // 源标识：bookSourceUrl + name 的短 hash，稳定、可用于 id
 export function sourceIdOf(s) {
@@ -73,6 +72,26 @@ async function writeCache(sources) {
   cache = { at: Date.now(), sources }
 }
 
+let candidateCache = null
+export async function readCandidates() {
+  if (candidateCache) return candidateCache
+  try {
+    const j = JSON.parse(await fs.readFile(candidatesFile(), 'utf8'))
+    candidateCache = { at: Number(j.at || 0), sources: Array.isArray(j.sources) ? j.sources : [] }
+  } catch { candidateCache = { at: 0, sources: [] } }
+  return candidateCache
+}
+
+async function writeCandidates(sources) {
+  const file = candidatesFile()
+  const dir = path.dirname(file)
+  await fs.mkdir(dir, { recursive: true })
+  const tmp = path.join(dir, `.legado-candidates.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`)
+  await fs.writeFile(tmp, JSON.stringify({ at: Date.now(), count: sources.length, sources }), 'utf8')
+  await fs.rename(tmp, file)
+  candidateCache = { at: Date.now(), sources }
+}
+
 // 从 hub 拉全量包并筛选落盘。host 需支持 maxBytes 放宽。
 export async function syncFromHub(host, { hubUrl, hubPath } = {}) {
   if (syncing) return syncing
@@ -90,9 +109,12 @@ export async function syncFromHub(host, { hubUrl, hubPath } = {}) {
       if (!Array.isArray(all)) throw new Error('hub 包不是数组')
       const { picked, skipped } = pickSources(all)
       const sources = picked.map(slimForStorage)
+      // 候选池：基础筛选（不含精选白名单），供动态健康体检覆盖所有可能能听的源
+      const candidates = basicCandidates(all).picked.map(slimForStorage)
       // 注册动态白名单：所有源的主域名 + 规则里出现的域名
-      registerHosts(host, sources)
+      registerHosts(host, candidates)
       await writeCache(sources)
+      await writeCandidates(candidates)
       lastSyncAt = Date.now()
       lastError = ''
       host.log?.info?.(`legado 同步完成：全量 ${all.length}，有声 ${picked.length}（跳过 非有声${skipped.notAudio}/需登录${skipped.login}/Java重${skipped.heavyJava}/无搜索${skipped.noSearch}/重复${skipped.dup}）`)

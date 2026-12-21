@@ -15,7 +15,8 @@ function cleanUrl(raw, base) {
   if (!s || s === '-') return ''
   return parseUrlSpec(s, { baseUrl: base || '' }).url
 }
-import { readCache, syncFromHub, startSync, registerHosts, syncState, stopSync } from './lib/sync.js'
+import { readCache, syncFromHub, startSync, registerHosts, syncState, stopSync, readCandidates } from './lib/sync.js'
+import { readHealth, healthySids, runHealthRound, healthStatus as healthStatusImpl } from './lib/health.js'
 
 const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
 const MAX_RESULTS = 20
@@ -30,13 +31,15 @@ let loaded = false
 
 // ---------- 源装载 ----------
 async function ensureLoaded(host) {
+  const cands = await readCandidates()
   const cache = await readCache()
+  const pool = cands.sources.length ? cands.sources : cache.sources
   if (!loaded || sourcesById.size === 0) {
-    rebuildIndex(cache.sources)
+    rebuildIndex(pool) // 用候选池建索引，覆盖所有可能能听的源（健康筛选可能选中非精选源）
     loaded = true
   }
-  if (host) registerHosts(host, cache.sources)
-  return cache.sources
+  if (host) registerHosts(host, pool)
+  return pool
 }
 
 function rebuildIndex(sources) {
@@ -81,7 +84,15 @@ async function fetchCtx(host, url, opts = {}, extra = {}) {
 export async function search(keyword, page, host) {
   hostRef = host
   await ensureLoaded(host)
-  const list = [...sourcesById.values()]
+  // 候选池（全部可能能听的源）+ 健康结果：健康集合非空则只搜健康源，空则兜底用全部候选池
+  const cands = await readCandidates()
+  let list = cands.sources.length ? cands.sources : [...sourcesById.values()]
+  const health = await readHealth()
+  const healthy = healthySids(health)
+  if (healthy.size) {
+    const filtered = list.filter(s => healthy.has(s.sid))
+    if (filtered.length) list = filtered // 健康列表有效才用；否则保留候选池兜底
+  }
   if (!list.length) throw new Error('legado 源为空（hub 尚未同步）')
   const p = Math.max(1, Number(page) || 1)
   const books = []
@@ -392,6 +403,56 @@ export async function audio(chapterId, host) {
   }
 }
 
+// ---------- 单源体检（动态健康筛选用）----------
+// 复用上面私有函数，对一条源跑 搜索→章节→音频 三段，只有拿到 http(s) 直链才算能听。
+// 与 probe.js 的插件级探活不同：这里粒度是单个 legado 源（sid），供 health.js 调度。
+export async function probeSource(s, keyword, host) {
+  const stages = {}
+  try {
+    // 1) 搜索（复用 searchOne，单源、带超时）
+    const books = await searchOne(s, keyword || '评书', 1, host, 7000)
+    stages.search = { count: books.length }
+    if (!books.length) throw new Error('搜索无结果')
+    const rawId = String(books[0].id || '')
+    const i = rawId.indexOf(':')
+    const bookUrl = i < 0 ? rawId : rawId.slice(i + 1)
+
+    // 2) 章节：复用 fetchBookInfo + fetchPage，只取目录首章，不翻多页（体检求快）
+    const headers = parseHeaders(s.header)
+    allowFor(host, bookUrl)
+    const info = await fetchBookInfo(s, bookUrl, host)
+    let pageUrl = info.tocUrl || bookUrl
+    const page = await fetchPage(host, pageUrl, s, info.headers)
+    const tocCtx = makeCtx({
+      kind: page.kind, root: page.root, html: page.text, baseUrl: pageUrl,
+      host, cache: host.cache, vars: info.vars, crypto: host.crypto,
+      book: { ...info.book, bookUrl },
+    })
+    const items = await evalListRule(s.ruleToc?.chapterList || '', tocCtx)
+    stages.chapters = { count: items.length }
+    if (!items.length) throw new Error('无章节')
+    const ch = items[0]
+    const cctx = makeCtx({
+      kind: page.kind === 'json' ? 'json' : 'html', root: ch, baseUrl: pageUrl,
+      host, cache: host.cache, vars: tocCtx.vars, crypto: host.crypto,
+      book: { ...info.book, bookUrl }, ruleFields: s.ruleToc, selfFallback: true,
+    })
+    let chapterUrl = ''
+    try { chapterUrl = (await evalRule(s.ruleToc?.chapterUrl, cctx)).trim() } catch {}
+    chapterUrl = cleanUrl(chapterUrl, pageUrl)
+    if (!/^https?:\/\//i.test(chapterUrl)) throw new Error('章节URL无效')
+
+    // 3) 音频：直接复用 audio()（内部会判媒体直链 / 抓页面 + eval content）
+    const a = await audio(`${s.sid}:${chapterUrl}`, host)
+    const okUrl = typeof a?.url === 'string' && /^https?:\/\//i.test(a.url)
+    stages.audio = { ok: okUrl, sample: okUrl ? String(a.url).slice(0, 90) : '' }
+    if (!okUrl) throw new Error('音频直链无效')
+    return { ok: true, stages, err: '' }
+  } catch (e) {
+    return { ok: false, stages, err: e?.message || String(e) }
+  }
+}
+
 function splitBookId(id) {
   const s = String(id || '')
   const i = s.indexOf(':')
@@ -420,10 +481,29 @@ export async function init(host, manifest) {
   // 首次启动无缓存则立即拉；之后定时刷新
   if (!cache.sources.length) syncFromHub(host).catch(() => {})
   startSync(host)
+  // 同步完成后异步跑一轮体检（不阻塞启动）；runHealth 内部会在候选池为空时跳过
+  setTimeout(() => { runHealth(host).catch(() => {}) }, 3000).unref?.()
 }
+
+// ---------- 动态健康筛选对外入口（供管理 API 手动触发）----------
+export async function runHealth(host) {
+  const h = host || hostRef
+  const cands = await readCandidates()
+  if (!cands.sources.length) {
+    // 候选池还没同步：先同步一次再体检
+    await syncFromHub(h)
+    const c2 = await readCandidates()
+    if (!c2.sources.length) return { running: false, error: '候选池为空（hub 未同步）' }
+  }
+  const pool = (await readCandidates()).sources
+  registerHosts(h, pool)
+  return runHealthRound(pool, probeSource, h)
+}
+
+export async function healthStatus() { return healthStatusImpl() }
 
 export async function shutdown() {
   stopSync()
 }
 
-export default { search, chapters, audio, init, shutdown }
+export default { search, chapters, audio, probeSource, runHealth, healthStatus, init, shutdown }
