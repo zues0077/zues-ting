@@ -82,6 +82,8 @@ export async function chapters(bookId, host) {
   if (!/^\d+$/.test(albumId)) throw new Error('喜马拉雅专辑 id 应为数字: ' + albumId)
   const all = []
   let total = 0
+  let paidHits = 0
+  let checkedTracks = 0
   let maxPage = 1
   let page = 1
   while (true) {
@@ -97,8 +99,15 @@ export async function chapters(bookId, host) {
     maxPage = Number(tr.maxPageId || maxPage)
     for (const t of list) {
       if (t.type === PROMO_TYPE) continue // 推广条
+      // 过滤 <90s 的「片头/预告/宣传」等试听性短章，不作为正文集
+      if (Number(t.duration || 0) > 0 && Number(t.duration) < 90 && /片头|预告|宣传|trailer/i.test(String(t.title || ''))) continue
       // 只留免费可播集：isPaid=true 的付费/试听集一律剔除；playUrl64 为空的不可播也剔除
-      if (t.isPaid || !t.playUrl64) continue
+      if (t.isPaid || !t.playUrl64) { paidHits++; checkedTracks++; continue }
+      checkedTracks++
+      // 与 audio() 的 baseInfo 口径对齐：audio() 会拒 isAuthorized!==true / sampleDuration>0 / _preview_，
+      // 目录层不同步剔除就会出现「整本标 free、逐集取链失败或只给试听」的矛盾。
+      if (Number(t.sampleDuration || 0) > 0 || /_preview_/i.test(String(t.playUrl64))) continue
+      if (t.isAuthorized === false) continue
       all.push({
         id: String(t.trackId),
         title: t.title || `第${all.length + 1}集`,
@@ -114,6 +123,10 @@ export async function chapters(bookId, host) {
   // 去重保序
   const seen = new Set()
   const uniq = all.filter(c => { if (seen.has(c.id)) return false; seen.add(c.id); return true })
+  // 付费整本保守判据：前 10+ 章中 >=60% 为付费/试听不可免费时，视为付费专辑，拒绝展示「全免费」误导
+  if (checkedTracks >= 10 && paidHits / checkedTracks >= 0.6) {
+    throw new Error(`喜马拉雅专辑疑似付费/仅试听（前 ${checkedTracks} 章中 ${paidHits} 章受限），不提供免费章节: album=${albumId}`)
+  }
   if (!uniq.length) throw new Error(`喜马拉雅该书没有可免费播放的章节（可能为付费专辑）: album=${albumId} total=${total}`)
   return { chapters: uniq, total: uniq.length }
 }

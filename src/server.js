@@ -144,6 +144,12 @@ async function handleAudio(req, res, q) {
       return json(res, 200, { url: streamUrl, localUrl: streamUrl, headers: {}, expiresAt: Date.now() + 2 * 3600 * 1000, source: src, contentType: result.contentType || 'audio/mp4', codec: result.codec || '', duration: result.duration || 0 })
     }
     if (!result.url) return json(res, 502, { error: '插件未返回音频地址', source: src })
+    // 网关统一试听/付费护栏：部分第三方书源只返回试听片段却在 chapter 元数据里标 free，
+    // 若直接透传会被 lxserver 误当免费整集缓存。命中 audiopay/buy_key、_preview_/trial/sample 一律拒绝。
+    const outUrl = String(result.url || '')
+    if (/audiopay\/[^\s]*buy_key=|\/_preview_|\/trial|\/sample/i.test(decodeURIComponent(outUrl))) {
+      return json(res, 502, { error: '该章仅试听或需付费，禁止作为免费整集返回', source: src })
+    }
     if (q.get('redirect') === '1') {
       res.writeHead(302, { Location: result.url })
       return res.end()

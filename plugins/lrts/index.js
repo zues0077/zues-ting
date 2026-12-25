@@ -51,8 +51,8 @@ export async function search(keyword, page, host) {
 }
 
 export async function chapters(bookId, host) {
-  // 实测(2026-12-15)：此接口 pageSize>=20 就返回 483「请求验证失败」，只有 10 稳定
-  const PAGE = 10
+  // 实测(2026-12-25)：pageSize=20 在 483 重试保护下已稳定（原 10 条/页使 2208 章需 221 次请求、65~79s 超时）
+  const PAGE = 20
   const all = []
   let page = 1
   let total = 0
@@ -90,7 +90,7 @@ export async function chapters(bookId, host) {
     if (list.length < PAGE) break
     page++
     if (page > 400) break // 防御：最多 400 页
-    await host.sleep(220) // 低频，防风控
+    await host.sleep(80) // 低频，防风控
   }
   // 去重 + 按集序号升序（上游偶有乱序）
   const seen = new Set()
