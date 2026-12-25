@@ -376,7 +376,17 @@ const server = http.createServer(async (req, res) => {
         if (!rec) return json(res, 404, { error: '未知 source: ' + src })
         try {
           const result = await rec.impl.chapters(opaque, rec.host)
-          const chapters = (result.chapters || []).map(c => ({ ...c, id: `${src}:${c.id}` }))
+          // D10：宿主层可选 access 字段，向后兼容；无显式付费信号时默认 unknown，
+          // 绝不冒充 free（fanqie/lrts/legado 不产 free 字段），由 lxserver 契约侧保守处理。
+          const chapters = (result.chapters || []).map(c => {
+            const out = { ...c, id: `${src}:${c.id}` }
+            if (out.access) return out
+            if (out.free === true) out.access = 'free'
+            else if (out.free === false || out.isPaid === true || out.isPay === true || Number(out.price) > 0) out.access = 'paid'
+            else if (out.isPreview === true || out.preview === true || Number(out.sampleDuration || out.previewDuration || out.tryDuration) > 0) out.access = 'preview'
+            else out.access = 'unknown'
+            return out
+          })
           return json(res, 200, { chapters, total: result.total ?? chapters.length, source: src })
         } catch (e) {
           return json(res, 502, { error: e.message, source: src })
